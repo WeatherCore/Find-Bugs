@@ -1,0 +1,4 @@
+interface:
+  display_name: "Find Bugs"
+  short_description: "给 Python / Java 代码系统化找 bug、审查代码、定位报错，输出带证据的分级问题清单。"
+  default_prompt: "Use $find-bugs to review this code for bugs before we continue."

@@ -1,0 +1,45 @@
+---
+name: find-bugs
+description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、排查报错。Use when asked to 找bug/找 bug/审查代码/review code/代码走查/排查问题/debug/分析 traceback 或 stack trace/报错定位/检查并发或安全漏洞。适用于本地项目文件、git 分支变更或粘贴的代码片段与报错文本，输出按严重度分级、带证据的问题清单，不修改代码。
+---
+
+# Find Bugs
+
+## Goal
+系统性找出代码中的真实缺陷，输出按严重度分级的问题清单（位置 + 证据 + 修复建议）。不编造问题，不修改代码，不报风格问题。
+
+## Workflow
+1. **确认输入**：审查对象是本地文件/项目、git 分支变更，还是粘贴的代码片段/报错文本？
+2. **分类路由**：按 Decision Tree 判定走 Python / Java / 安全 / 通用逻辑哪条路径。
+3. **完整侦察**：读取每个涉及文件的完整内容（绝不只看片段下结论）；git 分支审查需拿到完整 diff 并逐个读变更文件。
+4. **逐类排查**：按对应 references 的模式清单逐项核对，每条发现先打标记。
+5. **验证**：对每个候选问题做"证据三查"（见 Validation），剔除假阳性。
+6. **输出报告**：按 `references/report-format.md` 的格式分级输出。
+
+## Decision Tree
+- 输入含 **Python traceback / Java stack trace / 报错文本** → 先跑 `python scripts/parse_traceback.py <file>`（或粘贴进 stdin）提取根因链与抛出位置，再回到代码定位
+- **Python 代码/项目** → 按 `references/python-bug-patterns.md` 逐类排查
+- **Java 项目** → 按 `references/java-bug-patterns.md` 逐类排查
+- 涉及认证、输入解析、数据库、网络、反序列化 → 追加 `references/security-checklist.md`
+- 审查 **git 分支变更** → 用 `git diff <base>...HEAD`（base 可用 `git merge-base <base> HEAD` 求得）获取变更集，再读每个变更文件的完整上下文
+- 其他语言/纯逻辑片段 → 用 Python 模式中与语言无关的部分兜底：空引用、资源泄漏、边界条件、并发共享、异常吞没
+
+## Constraints
+- **不编造**：没有代码证据的怀疑不算发现；找不到真问题就明说"未发现显著问题"
+- **不改代码**：只报告，修复决定权在用户
+- **读完整**：未完整读取的文件必须在报告中注明"未完全审查"
+- **不重复报**：后续代码已补上处理、已有测试覆盖的场景不算发现
+- **跳过风格**：命名、格式、注释、魔法值等纯风格问题一律不报，除非直接导致 bug
+
+## Validation
+每个发现必过三查：
+1. **位置可定位**：能给出 file:line 或精确代码上下文
+2. **未被处理**：检查后续代码没有补上校验/释放/回滚/兜底
+3. **未被覆盖**：检查现有测试没有覆盖该场景（有覆盖则降级为 Low 或剔除）
+
+## Resources
+- `scripts/parse_traceback.py`：解析 Python traceback / Java stack trace 为结构化根因信息（异常链、抛出位置），遇到报错文本先跑
+- `references/python-bug-patterns.md`：Python 高频 bug 模式清单（可变性/控制流/并发/资源/数值/安全）
+- `references/java-bug-patterns.md`：Java 高频 bug 模式清单（NPE/集合/并发/资源/时间/框架/安全）
+- `references/security-checklist.md`：安全检查项（注入/认证/反序列化/信息泄露等）
+- `references/report-format.md`：输出格式与严重度分级标准

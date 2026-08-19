@@ -1,0 +1,19 @@
+Traceback (most recent call last):
+  File "app.py", line 15, in process
+    result = calculate(data)
+  File "core.py", line 42, in calculate
+    return sum(values) / count
+  File "core.py", line 45, in calculate
+    total = total + item
+TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "app.py", line 18, in process
+    save_result(result)
+  File "db.py", line 7, in save_result
+    conn.execute(sql, result)
+  File "db.py", line 9, in save_result
+    row = cursor.fetchone()
+sqlite3.IntegrityError: NOT NULL constraint failed: results.value

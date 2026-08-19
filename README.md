@@ -1,2 +1,180 @@
-# Find-Bugs
-Find Bugs 是一个给项目系统化找 bug、审查代码、定位报错的 Agent 技能，输入本地项目、git 分支变更或粘贴的代码与报错文本，输出按严重度分级、带证据的问题清单，不修改任何代码。其含金量在证据三查验证流水线：每条发现须通过位置可定位、未被后续处理、未被测试覆盖三重校验才计入报告，宁可少报不可编造；内置 parse_traceback.py 自动识别 Python traceback 与 Java stack trace 双格式，解析异常链直达根因，Java 侧跳过反射内部帧锁定首个业务帧。知识层含 Python、Java 各 7 类高频 bug 模式与五类安全核查清单，零第三方依赖，适用于 code review、排障与上线前安全自查
+<div align="center">
+
+# 🐛 Find Bugs
+
+**给 Python 代码与 Java 项目系统化找 bug、审查代码、排查报错的 Agent 技能**
+
+*Evidence-first Code Review · Traceback to Root Cause · Zero Code Changes*
+
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Zero Deps](https://img.shields.io/badge/依赖-仅标准库-2E8B57?style=flat-square)](./scripts/parse_traceback.py)
+[![Skill](https://img.shields.io/badge/类型-Agent%20Skill-4B0082?style=flat-square)](./SKILL.md)
+
+[快速开始](#-快速开始) · [架构总览](#-架构总览) · [核心技术亮点](#-核心技术亮点) · [项目结构](#-项目结构)
+
+</div>
+
+---
+
+> ### 🎯 它不替你改代码，只告诉你 bug 在哪、为什么是 bug
+>
+> Find Bugs 是一个给 **Python 代码** 和 **Java 项目** 做系统化缺陷审查的 Agent 技能（Skill）。
+> 输入本地项目、git 分支变更，或一段粘贴的代码与报错文本，输出**按严重度分级、带证据**的问题清单——
+> 不编造问题、不修改代码、不报风格问题。**找不到真问题，它就明说"未发现显著问题"。**
+
+---
+
+## ✨ 三大设计支柱
+
+|                                                                      🕵️ 证据三查（防假阳性）                                                                      |                                                                                       🔍 双格式根因解析                                                                                        |                                                                  🚫 零侵入承诺                                                                  |
+| :--------------------------------------------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------------------------------------------: |
+| 每个候选发现必过三查：**位置可定位**（file:line 可指认）、**未被后续处理**（无补上校验/释放/回滚）、**未被测试覆盖**（有覆盖则降级或剔除）。宁可少报，不可编造。 | `parse_traceback.py` 自动识别 **Python traceback** 与 **Java stack trace**，从报错文本直达异常链根因与抛出位置；Java 侧自动跳过 `reflect` / `jdk.internal` 反射内部帧，锁定第一个业务代码帧。 | 只报告、不改代码，修复决定权在用户；命名、格式、注释等**纯风格问题一律不报**，除非直接导致 bug。遇到读不懂的逻辑会如实标注"待确认"，绝不臆测。 |
+
+## 🚀 功能全景
+
+- 🐍 **Python 模式清单** — 可变性 / 控制流 / 并发 / 资源 / 数值 / 安全 7 类高频 bug 模式，每条均含"症状 → 根因 → 示例 → 验证 → 修复"五段式
+- ☕ **Java 模式清单** — NPE / 自动拆箱 / `==` 比较 / 集合并发 / 资源泄漏 / 时间与框架陷阱 / 安全 7 类，覆盖 `userMap.get(id).getName()` 这类经典翻车点
+- 🔍 **报错根因解析** — 粘贴报错文本先跑 `parse_traceback.py`，输出异常链（外层 → 根因）、抛出位置与完整帧列表，直接跳到 buggy file:line
+- 🔒 **安全核查清单** — 注入（SQL / 命令 / 路径穿越 / XXE）、认证与会话（IDOR / 慢哈希）、反序列化与动态执行、数据泄露脱敏、DoS 可用性，逐项确认"已检查且干净"或"发现问题"，不允许跳过
+- 📋 **分级报告** — Critical / High / Medium / Low 按严重度降序输出，每条含"问题 + 证据 + 修复 + 参考"，可追溯到具体模式条目
+- 🔄 **git 分支变更审查** — `git merge-base` 求基线、拿完整 diff，逐个读变更文件的完整上下文再下结论
+
+## 🏗️ 架构总览
+
+```mermaid
+flowchart TB
+    IN["📥 输入<br/>本地项目 / git 分支变更<br/>粘贴代码片段 / 报错文本"] --> CTRL
+
+    subgraph CTRL ["🎛️ 控制层 · SKILL.md"]
+        ROUTE["🧭 决策路由<br/>按输入类型判定<br/>Python / Java / 安全 / 通用逻辑"]
+    end
+
+    CTRL -->|"遇到报错文本先跑"| PARSE
+    subgraph PARSE ["🔍 解析层 · scripts/"]
+        P1["parse_traceback.py<br/>Python traceback /<br/>Java stack trace 根因解析"]
+    end
+    PARSE --> KB
+
+    CTRL --> KB
+    subgraph KB ["📚 知识层 · references/"]
+        PY["🐍 python-bug-patterns.md<br/>Python 7 类高频模式"]
+        JV["☕ java-bug-patterns.md<br/>Java 7 类高频模式"]
+        SEC["🔒 security-checklist.md<br/>五类安全核查项"]
+        FMT["📋 report-format.md<br/>分级标准与报告格式"]
+    end
+
+    KB --> VER["✅ 证据三查<br/>位置可定位 · 未被处理 · 未被测试覆盖"]
+    VER --> OUT["📄 分级问题报告<br/>Critical / High / Medium / Low<br/>问题 + 证据 + 修复建议"]
+```
+
+## 💡 核心技术亮点
+
+| 亮点               | 机制                                                                                                          | 落点                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| **双格式自动检测** | 正则识别 `Traceback (most recent call last):` 与 `Exception in thread / Caused by:`，一次判断路由到对应解析器 | `scripts/parse_traceback.py` 的 `detect()`                   |
+| **异常链根因归位** | 多个 traceback 块按出现顺序输出"外层 → 根因"，末块自动打 `<- 根因` 标记并单独汇总 `>> 根因` 行                | `parse_python()` / `parse_java()`                            |
+| **业务帧优先定位** | Java 帧列表跳过 `reflect` / `jdk.internal` / `Native Method`，返回第一个业务代码帧而非 JVM 内部帧             | `_java_site()`                                               |
+| **证据三查验证**   | 位置可定位 / 未被后续处理 / 未被测试覆盖，三重过滤假阳性后才计入报告                                          | `SKILL.md` Validation 章节                                   |
+| **七类模式清单**   | 每条模式按"症状 → 根因 → 示例 → 验证 → 修复"五段式组织，可直接对照代码逐项核对                                | `references/python-bug-patterns.md` / `java-bug-patterns.md` |
+| **安全项不可跳过** | 安全检查清单逐项确认"已检查且干净"或"发现问题"，杜绝漏项                                                      | `references/security-checklist.md`                           |
+
+## 🛠️ 技术栈
+
+| 类别     | 内容                                                                |
+| -------- | ------------------------------------------------------------------- |
+| 语言     | Python 3.10+（解析脚本，仅标准库 `re` / `sys`）、Markdown（知识库） |
+| 运行环境 | WorkBuddy 等 Agent 技能运行时（`~/.workbuddy/skills/`）             |
+| 外部依赖 | 零第三方依赖，开箱即用                                              |
+| 覆盖语言 | Python · Java（模式清单与解析器）                                   |
+
+## 📁 项目结构
+
+```
+Find Bugs/
+├── SKILL.md                      # 🎛️ 控制层：输入确认 → 决策路由 → 三查验证 → 分级输出
+├── references/                   # 📚 知识库（bug 模式清单）
+│   ├── python-bug-patterns.md    # 🐍 Python 7 类高频 bug 模式
+│   ├── java-bug-patterns.md      # ☕ Java 7 类高频 bug 模式
+│   ├── security-checklist.md     # 🔒 五类安全核查项
+│   └── report-format.md          # 📋 报告格式与严重度分级标准
+├── scripts/
+│   └── parse_traceback.py        # 🔍 traceback / stack trace 根因解析器（181 行）
+├── agents/
+│   └── openai.yaml               # 🤖 Agent 接口定义（display_name / 触发说明）
+└── tests/
+    ├── sample_python_traceback.txt  # 🧪 Python 报错样本
+    └── sample_java_stacktrace.txt   # 🧪 Java 报错样本
+```
+
+> 逐文件深度导读（机制拆解、文件职责）见 [ZHIDAO.md](ZHIDAO.md)（可按需生成）。
+
+## 🚀 快速开始
+
+### 0️⃣ 环境要求
+
+| 组件         | 版本         | 说明                                 |
+| ------------ | ------------ | ------------------------------------ |
+| Python       | 3.10+        | 解析脚本仅用标准库，无需安装任何依赖 |
+| Agent 运行时 | WorkBuddy 等 | 提供技能加载与对话触发               |
+
+### 1️⃣ 安装技能
+
+将本目录放入技能目录（以 WorkBuddy 为例）：
+
+```bash
+# 用户级技能（跨项目可用）
+cp -r Find Bugs ~/.workbuddy/skills/
+
+# 或项目级技能（仅当前项目）
+cp -r Find Bugs <项目>/.workbuddy/skills/
+```
+
+### 2️⃣ 触发审查
+
+在对话中直接描述即可，例如：
+
+```
+帮我审查一下这个 Python 项目的并发问题
+看看这段 Java 代码有没有 NPE 风险
+这个 traceback 的根因是什么？
+```
+
+### 3️⃣ 解析报错文本（CLI 独立使用）
+
+解析脚本可脱离技能单独运行：
+
+```bash
+# 方式一：文件输入
+python scripts/parse_traceback.py error.txt
+
+# 方式二：管道输入
+cat error.txt | python scripts/parse_traceback.py
+```
+
+> 输出：异常链（外层 → 根因）、每个异常的抛出位置、完整帧列表；无法识别格式时退出码为 2，解析成功为 0。
+
+### 4️⃣ 用测试样本体验
+
+```bash
+python scripts/parse_traceback.py tests/sample_python_traceback.txt
+python scripts/parse_traceback.py tests/sample_java_stacktrace.txt
+```
+
+## 🗺️ Roadmap
+
+- [x] Python / Java 双语言 bug 模式清单（各 7 类）
+- [x] traceback / stack trace 双格式根因解析器
+- [x] 安全核查清单（注入 / 认证 / 反序列化 / 泄露 / DoS）
+- [x] 证据三查验证流水线
+- [ ] 支持更多语言模式（Go / TypeScript）
+- [ ] 扩充测试样本库（并发、资源泄漏、安全场景）
+
+---
+
+<div align="center">
+
+**参与贡献** — Fork 本仓库 → 创建特性分支 → 提交 PR
+
+如果这个技能帮你省下了半天 debug 时间，欢迎 ⭐ Star
+
+</div>

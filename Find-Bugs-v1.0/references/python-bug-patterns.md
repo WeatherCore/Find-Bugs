@@ -1,0 +1,161 @@
+# Python Bug Patterns
+
+按类目逐项核对。每条模式先看"症状"是否匹配，再看"示例"确认，最后必须做"验证"三查（位置可定位 / 未被后续代码处理 / 未被测试覆盖）才计入报告。
+
+## 1. 可变性与数据共享
+
+### 可变默认参数
+- **症状**: 函数多次调用结果互相污染，第二次调用返回了上次的数据
+- **根因**: `def f(x=[])` / `def f(x={})`——默认对象在定义时创建一次，跨调用共享
+- **示例**:
+  ```python
+  def add_item(item, cache=[]):
+      cache.append(item)
+      return cache
+  ```
+- **验证**: 调用两次并检查第二次的返回值是否包含第一次的内容
+- **修复**: `def add_item(item, cache=None): cache = [] if cache is None else cache`
+
+### 浅拷贝导致的嵌套共享
+- **症状**: 修改 copy 出的对象，原对象也被改了；`list.copy()`、`dict.copy()`、切片都只拷贝一层
+- **根因**: 浅拷贝后内部元素仍是同一引用；`[[0]*3]*3` 生成的行是同一个 list
+- **示例**:
+  ```python
+  grid = [[0] * 3] * 3   # 三行是同一个 list！
+  grid[0][0] = 1         # 三行全变
+  ```
+- **验证**: `id(grid[0]) == id(grid[1])` 判断是否共享
+- **修复**: 列表推导 `[[0]*3 for _ in range(3)]`；嵌套结构用 `copy.deepcopy`
+
+### 返回内部可变引用
+- **症状**: 调用方修改返回值后，对象内部状态被破坏
+- **根因**: 直接 `return self.items` / `return self.cache`，暴露了内部容器
+- **验证**: 检查返回值是否被外部直接修改后仍影响实例状态
+- **修复**: 返回副本 `return list(self.items)` 或只读视图 `types.MappingProxyType`
+
+### 可变对象做 dict 的 key / set 元素
+- **症状**: 存入后查不到；或 `Unhashable type` 报错
+- **根因**: 对象 hash 可变（如 list 直接做 key、自定义类 hash 依赖可变字段）
+- **验证**: 存入后再 mutate，检查是否还能查到
+- **修复**: 用不可变类型（tuple/frozenset/str）；自定义类重写 `__hash__` 时确保只依赖不可变字段
+
+## 2. 控制流
+
+### 闭包延迟绑定
+- **症状**: 循环里创建的 lambda/嵌套函数，全部拿到循环结束后的值
+- **根因**: 闭包捕获的是变量本身，不是创建时的值；循环变量是共享的
+- **示例**:
+  ```python
+  funcs = [lambda: i for i in range(3)]
+  [f() for f in funcs]   # [2, 2, 2]，不是 [0, 1, 2]
+  ```
+- **验证**: 逐个调用确认返回值
+- **修复**: 默认参数绑定 `lambda i=i: i`；或 functools.partial
+
+### 异常吞没
+- **症状**: 程序不报错但行为静默错误；`except:` 或 `except Exception: pass`
+- **根因**: 空 except 吞掉异常；`except Exception` 会吞掉 KeyboardInterrupt/SystemExit（BaseException 子类）
+- **示例**:
+  ```python
+  try:
+      result = api_call()
+  except Exception:
+      pass          # 错误完全消失，result 未定义
+  ```
+- **验证**: 检查 except 块里是否有日志/重新抛出/降级处理
+- **修复**: 精确捕获异常类型 + 至少记日志或定义降级值；异常链用 `raise ... from e`
+
+### 循环内修改正在遍历的集合
+- **症状**: 遍历 list/dict 时删除元素，漏删或 `RuntimeError: dictionary changed size during iteration`
+- **验证**: 复现遍历中 remove/pop 的场景
+- **修复**: 遍历副本 `for x in list(items)`；或收集后统一删除
+
+### 生成器一次性耗尽
+- **症状**: 同一生成器被消费两次，第二次结果为空
+- **根因**: 生成器/迭代器只能遍历一次；`any()` 或 `list()` 消费后再次遍历为空
+- **验证**: 检查同一迭代器对象是否被多处使用
+- **修复**: 需要多次遍历时用 `list()` 物化一次
+
+### 无限递归 / 过深递归
+- **症状**: `RecursionError: maximum recursion depth exceeded`
+- **根因**: 缺少终止条件；或递归深度超过默认 ~1000
+- **验证**: 检查递归函数的终止分支是否可能永远达不到
+- **修复**: 补终止条件；或改为迭代/尾递归（Python 无 TCO，深场景必须改迭代）
+
+## 3. 并发
+
+### 共享状态无锁修改
+- **症状**: 多线程下计数不对、dict 偶发丢失 key；结果不稳定
+- **根因**: 误以为 GIL 保证原子性——`count += 1` 不是原子操作；跨线程改 dict/list 无保护
+- **示例**:
+  ```python
+  # 两个线程同时执行，可能丢更新
+  self.counter += 1
+  ```
+- **验证**: 多线程跑大量次数看结果是否等于预期
+- **修复**: `threading.Lock` / `queue.Queue` / `threading.local`
+
+### 异步共享可变状态 / 忘记 await
+- **症状**: async 代码结果错乱；协程没执行（返回 coroutine 对象警告）；共享变量在 await 点被抢占
+- **根因**: await 之间任务会切换，非原子区间的共享状态无保护；漏写 await
+- **验证**: 检查 `async def` 调用处是否都 await；检查 await 点之间是否有共享可变数据
+- **修复**: 补齐 await；跨任务共享用 asyncio.Lock / 消息传递
+
+## 4. 资源与 I/O
+
+### 资源未关闭
+- **症状**: 文件句柄/连接泄漏，Windows 上报"文件被占用"，长时间运行 OOM
+- **根因**: open/connect/cursor 后无 finally 或无 with
+- **验证**: 检查 try/except 路径上是否每个分支都释放
+- **修复**: `with open(...) as f:`、连接用 contextlib.closing 或自定义上下文管理器
+
+### 请求无超时
+- **症状**: 第三方服务挂起时程序永久阻塞；线程池被占满
+- **根因**: `requests.get(url)` 不带 timeout，默认无限等待
+- **验证**: 检查所有网络调用是否设了 timeout
+- **修复**: `requests.get(url, timeout=5)`；asyncio 用 `asyncio.wait_for`
+
+### 文件编码不一致
+- **症状**: 中文乱码；`UnicodeDecodeError`；写文件后再读不一致
+- **根因**: `open()` 不指定 encoding，依赖平台默认（Windows 上是 GBK，Linux 是 UTF-8）
+- **验证**: 检查跨平台部署的读写路径
+- **修复**: 显式 `open(path, encoding="utf-8")`
+
+### 无时区 datetime
+- **症状**: 线上时间差 8 小时；存储与展示时区不一致
+- **根因**: `datetime.now()` 返回 naive datetime，与 UTC 时间比较/存储出错
+- **验证**: 检查所有 now()/utcnow() 使用点是否有时区处理
+- **修复**: `datetime.now(timezone.utc)`；存 UTC，展示时转本地
+
+## 5. 数值与类型
+
+### 浮点比较
+- **症状**: `0.1 + 0.2 == 0.3` 为 False；金额计算出现 0.30000000000000004
+- **验证**: 检查 `==`/`!=` 直接比较浮点的位置；金额类是否用了 float
+- **修复**: 金额用 `Decimal`；比较用 `math.isclose(a, b, rel_tol=1e-9)`
+
+### numpy/ctypes 整数溢出
+- **症状**: 大数相加变负数或截断（numpy int32/int64 会溢出，Python 原生 int 不会）
+- **根因**: 把 numpy 数值类型当成 Python int 用；uint 转 int 出错
+- **验证**: 检查 dtype 隐式转换位置；dtype 是否可能容纳不下实际数据
+- **修复**: 显式 `int(x)` 提升到 Python int；选足够大的 dtype；启用 `np.seterr(over='raise')`
+
+### str 与 bytes 混用
+- **症状**: `TypeError: can't concat str to bytes`；或 encode/decode 错位
+- **根因**: 一部分代码用 str、一部分用 bytes（如 urllib 返回值、socket、subprocess 输出）
+- **验证**: 检查边界处的拼接/比较/切片是否统一
+- **修复**: 在边界统一转码：`data.decode("utf-8")` 或 `text.encode("utf-8")`
+
+## 6. 安全
+
+- **注入**: SQL 字符串拼接（`f"SELECT ... WHERE id = {x}"`）、subprocess 用 `shell=True` 拼接命令 → 参数化查询 / `subprocess.run(cmd_list)` 数组形式
+- **动态执行**: `eval()` / `exec()` 处理不可信输入、`pickle.load()` 不可信数据 → 换成白名单解析（json/ast.literal_eval/安全反序列化）
+- **ReDoS**: 用户可控输入喂给复杂正则（嵌套量词 `(a+)+`）→ 加输入长度限制 + 超时
+- **路径穿越**: `open(os.path.join(dir, user_input))` 未校验 `..` → 用 `os.path.realpath` 并验证前缀
+- **敏感信息**: 日志打印密码/token/密钥；异常消息含 SQL → 脱敏
+
+详见 `security-checklist.md` 完整清单。
+
+## 使用提示
+- 语言无关的模式（空引用、资源泄漏、边界条件、异常吞没）对 Java 项目同样适用，可交叉参考
+- 如果输入只有报错没有代码，先跑 `scripts/parse_traceback.py` 拿到根因链，再回来对照本清单定位

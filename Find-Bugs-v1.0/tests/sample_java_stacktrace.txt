@@ -1,0 +1,9 @@
+Exception in thread "main" java.lang.NullPointerException: Cannot invoke "String.length()" because "user.getName()" is null
+	at com.example.OrderService.checkout(OrderService.java:88)
+	at com.example.OrderController.submit(OrderController.java:34)
+	at org.springframework.web.method.support.InvocableHandlerMethod.doInvoke(InvocableHandlerMethod.java:205)
+	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+Caused by: java.sql.SQLException: Connection is not available, request timed out after 30000ms
+	at com.example.OrderService.loadUser(OrderService.java:120)
+	at com.example.OrderService.checkout(OrderService.java:85)
+	... 5 more
