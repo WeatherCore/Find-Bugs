@@ -1,6 +1,6 @@
 ---
 name: find-bugs
-version: 1.1.0
+version: 1.2.0
 description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、排查报错。Use when asked to 找bug/找 bug/审查代码/review code/代码走查/排查问题/debug/分析 traceback 或 stack trace/报错定位/检查并发或安全漏洞。适用于本地项目文件、git 分支变更或粘贴的代码片段与报错文本，输出按严重度分级、带证据的问题清单，不修改代码。
 ---
 
@@ -49,9 +49,9 @@ description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、�
 - 报告里的每个"证据"必须能指回代码（file:line 或精确代码上下文），说不出证据的发现删除
 
 ## Resources
-- `scripts/parse_traceback.py`：解析 Python traceback / Java stack trace 为结构化根因信息（异常链、抛出位置），遇到报错文本先跑；支持裸异常（无冒号）与多层 Caused by 链
+- `scripts/parse_traceback.py`：解析 Python traceback / Java stack trace 为结构化根因信息（异常链、抛出位置），遇到报错文本先跑；支持裸异常（无冒号）、多层 Caused by 链、Python 3.11+ ExceptionGroup（扁平列出顶层组与全部子异常含嵌套组）、Java `Suppressed:` 抑制异常块（独立成链节点不抢根因）、pytest/IPython 非标准缩进的 File 行
 - `references/python-bug-patterns.md`：Python 高频 bug 模式清单 6 类（可变性/控制流/并发/资源/数值/安全）
 - `references/java-bug-patterns.md`：Java 高频 bug 模式清单 8 类（空值/集合/并发/资源/数值时间/异常处理/Spring 框架/安全）
 - `references/security-checklist.md`：安全检查项（注入/认证/反序列化/信息泄露等）
 - `references/report-format.md`：输出格式与严重度分级标准
-- `tests/run_tests.py`：解析器回归测试（18 用例），改脚本后必须跑通
+- `tests/run_tests.py`：解析器回归测试（25 用例），改脚本后必须跑通
