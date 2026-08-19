@@ -8,8 +8,8 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Deps](https://img.shields.io/badge/依赖-仅标准库-2E8B57?style=flat-square)](./scripts/parse_traceback.py)
-[![Tests](https://img.shields.io/badge/tests-18%20passed-2E8B57?style=flat-square)](./tests/run_tests.py)
-[![Version](https://img.shields.io/badge/版本-v1.1.0-4B0082?style=flat-square)](./SKILL.md)
+[![Tests](https://img.shields.io/badge/tests-25%20passed-2E8B57?style=flat-square)](./tests/run_tests.py)
+[![Version](https://img.shields.io/badge/版本-v1.2.0-4B0082?style=flat-square)](./SKILL.md)
 [![Skill](https://img.shields.io/badge/类型-Agent%20Skill-4B0082?style=flat-square)](./SKILL.md)
 
 [快速开始](#-快速开始) · [架构总览](#-架构总览) · [核心技术亮点](#-核心技术亮点) · [项目结构](#-项目结构)
@@ -37,6 +37,8 @@
 - 🐍 **Python 模式清单** — 可变性 / 控制流 / 并发 / 资源 / 数值 / 安全 6 类高频 bug 模式，每条均含"症状 → 根因 → 示例 → 验证 → 修复"五段式
 - ☕ **Java 模式清单** — 空值 / 集合 / 并发 / 资源 / 数值时间 / 异常处理 / Spring 框架 / 安全 8 类，覆盖 `userMap.get(id).getName()` 这类经典翻车点
 - 🔍 **报错根因解析** — 粘贴报错文本先跑 `parse_traceback.py`，输出异常链（外层 → 根因）、抛出位置与完整帧列表，直接跳到 buggy file:line
+- 🧩 **ExceptionGroup 解析** — Python 3.11+ 异常组 traceback 自动识别（`+ Exception Group` 头 / `| ` 帧前缀），扁平列出顶层组与全部子异常含嵌套组
+- 🛡️ **Java 抑制异常** — try-with-resources 的 `Suppressed:` 块独立成链节点并标记，根因仍归最后一个 Caused by 而非抑制异常
 - 🔒 **安全核查清单** — 注入（SQL / 命令 / 路径穿越 / XXE）、认证与会话（IDOR / 慢哈希）、反序列化与动态执行、数据泄露脱敏、DoS 可用性，逐项确认"已检查且干净"或"发现问题"，不允许跳过
 - 📋 **分级报告** — Critical / High / Medium / Low 按严重度降序输出，每条含"问题 + 证据 + 修复 + 参考"，可追溯到具体模式条目
 - 🔄 **git 分支变更审查** — `git merge-base` 求基线、拿完整 diff，逐个读变更文件的完整上下文再下结论
@@ -77,9 +79,9 @@ flowchart TB
 | **异常链根因归位** | 多个 traceback 块按出现顺序输出"外层 → 根因"，末块自动打 `<- 根因` 标记并单独汇总 `>> 根因` 行                | `parse_python()` / `parse_java()`                            |
 | **业务帧优先定位** | Java 帧列表跳过 `reflect` / `jdk.internal` / `Native Method`，返回第一个业务代码帧而非 JVM 内部帧             | `_java_site()`                                               |
 | **证据三查验证**   | 位置可定位 / 未被后续处理 / 未被测试覆盖，三重过滤假阳性后才计入报告                                          | `SKILL.md` Validation 章节                                   |
-| **七类模式清单**   | 每条模式按"症状 → 根因 → 示例 → 验证 → 修复"五段式组织，可直接对照代码逐项核对                                | `references/python-bug-patterns.md` / `java-bug-patterns.md` |
+| **双语言模式清单**   | 每条模式按"症状 → 根因 → 示例 → 验证 → 修复"五段式组织，可直接对照代码逐项核对                                | `references/python-bug-patterns.md` / `java-bug-patterns.md` |
 | **安全项不可跳过** | 安全检查清单逐项确认"已检查且干净"或"发现问题"，杜绝漏项                                                      | `references/security-checklist.md`                           |
-| **零依赖回归测试** | 18 用例断言解析输出与退出码（双样本/裸异常/多层 Caused by 链/反射帧跳过/格式拒绝/日志误判），改解析器即回归 | `tests/run_tests.py`                                        |
+| **零依赖回归测试** | 25 用例断言解析输出与退出码（双样本/裸异常/多层 Caused by 链/反射帧跳过/格式拒绝/日志误判/ExceptionGroup 扁平化/Java Suppressed 抑制块/缩进容错），改解析器即回归 | `tests/run_tests.py`                                        |
 
 ## 🛠️ 技术栈
 
@@ -107,7 +109,7 @@ Find-Bugs-v1.0/
 └── tests/
     ├── sample_python_traceback.txt  # 🧪 Python 报错样本
     ├── sample_java_stacktrace.txt   # 🧪 Java 报错样本
-    └── run_tests.py                 # 🧪 回归测试套件（18 用例，零依赖）
+    └── run_tests.py                 # 🧪 回归测试套件（25 用例，零依赖）
 ```
 
 > 逐文件深度导读（机制拆解、文件职责）见 [ZHIDAO.md](ZHIDAO.md)（可按需生成）。
@@ -190,7 +192,9 @@ python tests/run_tests.py
 - [x] traceback / stack trace 双格式根因解析器
 - [x] 安全核查清单（注入 / 认证 / 反序列化 / 泄露 / DoS）
 - [x] 证据三查验证流水线
-- [x] 零依赖回归测试套件（18 用例）
+- [x] 零依赖回归测试套件（25 用例）
+- [x] Python 3.11+ ExceptionGroup 与 Java Suppressed 抑制异常块解析
+- [x] pytest/IPython 非标准缩进 File 行与 StopIteration 等无后缀异常兼容
 - [ ] 支持更多语言模式（Go / TypeScript）
 - [ ] 扩充测试样本库（并发、资源泄漏、安全场景）
 
