@@ -39,6 +39,19 @@
 - **验证**: 存入后再 mutate，检查是否还能查到
 - **修复**: 用不可变类型（tuple/frozenset/str）；自定义类重写 `__hash__` 时确保只依赖不可变字段
 
+### 定义 __eq__ 后未定义 __hash__
+- **症状**: 定义了 `__eq__` 的类放进 set/dict 报 `TypeError: unhashable type`
+- **根因**: Python 规定：类一旦定义 `__eq__`，`__hash__` 会被置为 None（可变对象不可哈希），除非显式重新定义
+- **示例**:
+  ```python
+  class User:
+      def __init__(self, name): self.name = name
+      def __eq__(self, other): return self.name == other.name
+  users = {User("a")}   # TypeError: unhashable type: 'User'
+  ```
+- **验证**: 检查自定义类是否同时定义 `__eq__` 与 `__hash__`，且两者依赖同一组字段
+- **修复**: 成对定义，hash 只依赖不可变字段；或改为 frozen dataclass
+
 ## 2. 控制流
 
 ### 闭包延迟绑定
@@ -82,6 +95,18 @@
 - **验证**: 检查递归函数的终止分支是否可能永远达不到
 - **修复**: 补终止条件；或改为迭代/尾递归（Python 无 TCO，深场景必须改迭代）
 
+### 循环变量泄漏到外部作用域
+- **症状**: 循环结束后还能访问循环变量；与函数外同名变量互相污染
+- **根因**: Python 3 的 for 循环变量不建独立作用域，循环结束后仍保留最后一个值
+- **示例**:
+  ```python
+  for i in range(5):
+      pass
+  print(i)   # 4 —— i 泄漏到了外层作用域
+  ```
+- **验证**: 检查循环变量是否与循环外后续代码的变量重名、被误用
+- **修复**: 循环变量用独立命名；循环外逻辑避免复用循环变量名
+
 ## 3. 并发
 
 ### 共享状态无锁修改
@@ -121,11 +146,17 @@
 - **验证**: 检查跨平台部署的读写路径
 - **修复**: 显式 `open(path, encoding="utf-8")`
 
-### 无时区 datetime
-- **症状**: 线上时间差 8 小时；存储与展示时区不一致
-- **根因**: `datetime.now()` 返回 naive datetime，与 UTC 时间比较/存储出错
-- **验证**: 检查所有 now()/utcnow() 使用点是否有时区处理
-- **修复**: `datetime.now(timezone.utc)`；存 UTC，展示时转本地
+### 无时区 datetime 与 naive/aware 混用
+- **症状**: 线上时间差 8 小时；`TypeError: can't compare offset-naive and offset-aware datetimes`
+- **根因**: `datetime.now()` 返回 naive datetime；naive 与 aware 实例直接比较/相减抛 TypeError；与 UTC 时间存储比较出错
+- **示例**:
+  ```python
+  naive = datetime.now()                      # 本地 naive
+  aware = datetime.now(timezone.utc)          # UTC aware
+  aware - naive                               # TypeError: can't compare offset-naive...
+  ```
+- **验证**: 检查所有 now()/utcnow() 使用点是否有时区；同一条运算链上的 datetime 是否同为 naive 或同为 aware
+- **修复**: 统一 `datetime.now(timezone.utc)`（aware）；存 UTC，展示时转本地；混用点先 `.astimezone()` 对齐
 
 ## 5. 数值与类型
 
@@ -145,6 +176,17 @@
 - **根因**: 一部分代码用 str、一部分用 bytes（如 urllib 返回值、socket、subprocess 输出）
 - **验证**: 检查边界处的拼接/比较/切片是否统一
 - **修复**: 在边界统一转码：`data.decode("utf-8")` 或 `text.encode("utf-8")`
+
+### is 误用于值比较
+- **症状**: 小整数/短字符串比较"有时对有时错"；`is` 判断相等失败
+- **根因**: `is` 比较对象身份而非值；Python 缓存 -5~256 的小整数与部分字符串常量，超出范围每次创建新对象——结果依赖解释器实现细节
+- **示例**:
+  ```python
+  a, b = 1000, 1000
+  a is b        # False（超出小整数缓存范围）
+  ```
+- **验证**: 检查 `is`/`is not` 是否用于值比较；除 None/True/False 外是否误用
+- **修复**: 值比较一律 `==`/`!=`；`is` 只用于 `is None`、单例、类型身份判断
 
 ## 6. 安全
 
