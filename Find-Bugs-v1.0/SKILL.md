@@ -1,5 +1,6 @@
 ---
 name: find-bugs
+version: 1.1.0
 description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、排查报错。Use when asked to 找bug/找 bug/审查代码/review code/代码走查/排查问题/debug/分析 traceback 或 stack trace/报错定位/检查并发或安全漏洞。适用于本地项目文件、git 分支变更或粘贴的代码片段与报错文本，输出按严重度分级、带证据的问题清单，不修改代码。
 ---
 
@@ -14,7 +15,7 @@ description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、�
 3. **完整侦察**：读取每个涉及文件的完整内容（绝不只看片段下结论）；git 分支审查需拿到完整 diff 并逐个读变更文件。
 4. **逐类排查**：按对应 references 的模式清单逐项核对，每条发现先打标记。
 5. **验证**：对每个候选问题做"证据三查"（见 Validation），剔除假阳性。
-6. **输出报告**：按 `references/report-format.md` 的格式分级输出。
+6. **输出报告**：按 `references/report-format.md` 的格式分级输出，必须含**结论摘要**（发现问题 N 个 + 最严重风险一句话）。
 
 ## Decision Tree
 - 输入含 **Python traceback / Java stack trace / 报错文本** → 先跑 `python scripts/parse_traceback.py <file>`（或粘贴进 stdin）提取根因链与抛出位置，再回到代码定位
@@ -27,9 +28,12 @@ description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、�
 ## Constraints
 - **不编造**：没有代码证据的怀疑不算发现；找不到真问题就明说"未发现显著问题"
 - **不改代码**：只报告，修复决定权在用户
-- **读完整**：未完整读取的文件必须在报告中注明"未完全审查"
+- **读完整**：未完整读取的文件必须在报告头部的"审查范围"中逐一声明"未完全审查"及原因
 - **不重复报**：后续代码已补上处理、已有测试覆盖的场景不算发现
 - **跳过风格**：命名、格式、注释、魔法值等纯风格问题一律不报，除非直接导致 bug
+- **条数上限**：报告默认最多 10 条，按严重度降序取前 10；超出部分合并为一行"其余发现 N 条（略）"放在清单末尾，不展开
+- **分片审查**：审查对象超过 20 个文件或 5000 行时，按模块/入口分片，每片独立走完整流程后汇总；报告须声明分片方式与未覆盖部分
+- **待确认归位**：无法验证的怀疑不进正式发现，单独列"待确认"小节（注明位置、怀疑内容、缺什么证据），不计入发现数
 
 ## Validation
 每个发现必过三查：
@@ -37,9 +41,17 @@ description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、�
 2. **未被处理**：检查后续代码没有补上校验/释放/回滚/兜底
 3. **未被覆盖**：检查现有测试没有覆盖该场景（有覆盖则降级为 Low 或剔除）
 
+三查任一不过 → 剔除或降级；存疑但无法确认 → 进"待确认"，不进正式发现。
+
+## Output Discipline
+- 每次报告必须有：**审查范围**（含未完全审查声明）→ **结论摘要** → **发现清单** → **待确认**（如有）
+- 无发现问题时输出："未发现显著问题，已核对 XX 项"，禁止凑数
+- 报告里的每个"证据"必须能指回代码（file:line 或精确代码上下文），说不出证据的发现删除
+
 ## Resources
-- `scripts/parse_traceback.py`：解析 Python traceback / Java stack trace 为结构化根因信息（异常链、抛出位置），遇到报错文本先跑
-- `references/python-bug-patterns.md`：Python 高频 bug 模式清单（可变性/控制流/并发/资源/数值/安全）
-- `references/java-bug-patterns.md`：Java 高频 bug 模式清单（NPE/集合/并发/资源/时间/框架/安全）
+- `scripts/parse_traceback.py`：解析 Python traceback / Java stack trace 为结构化根因信息（异常链、抛出位置），遇到报错文本先跑；支持裸异常（无冒号）与多层 Caused by 链
+- `references/python-bug-patterns.md`：Python 高频 bug 模式清单 6 类（可变性/控制流/并发/资源/数值/安全）
+- `references/java-bug-patterns.md`：Java 高频 bug 模式清单 8 类（空值/集合/并发/资源/数值时间/异常处理/Spring 框架/安全）
 - `references/security-checklist.md`：安全检查项（注入/认证/反序列化/信息泄露等）
 - `references/report-format.md`：输出格式与严重度分级标准
+- `tests/run_tests.py`：解析器回归测试（18 用例），改脚本后必须跑通
