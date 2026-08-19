@@ -3,6 +3,9 @@ __pycache__/
 *.py[codz]
 *$py.class
 
+# WorkBuddy 工作目录（含会话记忆/工作日志，不纳入版本库）
+.workbuddy/
+
 # C extensions
 *.so
 
