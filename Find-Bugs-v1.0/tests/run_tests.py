@@ -36,6 +36,8 @@ spec.loader.exec_module(ptb)
 def parse_text(text, kind=None):
     """Detect format (or force one) and run the matching parser; return output str + kind."""
     kind = kind or ptb.detect(text)
+    if kind == "python_group":
+        return "\n".join(ptb.parse_exception_group(text)), kind
     if kind == "python":
         return "\n".join(ptb.parse_python(text)), kind
     return "\n".join(ptb.parse_java(text)), kind
@@ -193,6 +195,129 @@ class TestExitCodes(unittest.TestCase):
         r = run_script("just some text, not an error\n")
         self.assertEqual(r.returncode, 2)
         self.assertIn("无法识别格式", r.stdout)
+
+
+# ---- v1.2 新增回归：ExceptionGroup / 裸异常后缀 / 缩进容错 / Java Suppressed ----
+
+# ExceptionGroup 样本（基于 Python 3.11+ 真实 traceback 格式）
+EG_SIMPLE = (
+    '  + Exception Group Traceback (most recent call last):\n'
+    '  |   File "<eg.py>", line 11, in gen\n'
+    '  | ExceptionGroup: group with 2 sub (2 sub-exceptions)\n'
+    '  +-+---------------- 1 ----------------\n'
+    '    | Traceback (most recent call last):\n'
+    '    |   File "<eg.py>", line 9, in gen\n'
+    '    | ValueError: inner v\n'
+    '    +---------------- 2 ----------------\n'
+    '    | TypeError: t-err\n'
+    '    +------------------------------------\n'
+)
+
+EG_NESTED = (
+    '  + Exception Group Traceback (most recent call last):\n'
+    '  |   File "<eg.py>", line 17, in gen_nested\n'
+    '  | ExceptionGroup: outer group (2 sub-exceptions)\n'
+    '  +-+---------------- 1 ----------------\n'
+    '    | ValueError: v1\n'
+    '    +---------------- 2 ----------------\n'
+    '    | ExceptionGroup: inner group (2 sub-exceptions)\n'
+    '    +-+---------------- 1 ----------------\n'
+    "      | KeyError: 'k1'\n"
+    '      +---------------- 2 ----------------\n'
+    '      | IndexError: i1\n'
+    '      +------------------------------------\n'
+)
+
+
+class TestExceptionGroup(unittest.TestCase):
+    def test_detected_as_group(self):
+        self.assertEqual(ptb.detect(EG_SIMPLE), "python_group")
+        self.assertEqual(ptb.detect(EG_NESTED), "python_group")
+
+    def test_simple_group_flat_subs(self):
+        out, kind = parse_text(EG_SIMPLE)
+        self.assertEqual(kind, "python_group")
+        self.assertIn("ExceptionGroup", out)
+        self.assertIn("group with 2 sub", out)
+        self.assertIn("<eg.py>:11", out)
+        self.assertIn("ValueError: inner v", out)
+        self.assertIn("TypeError: t-err", out)
+        self.assertIn("子异常（共 2 个", out)
+
+    def test_nested_group_marks_inner(self):
+        out, _ = parse_text(EG_NESTED)
+        self.assertIn("outer group", out)
+        self.assertIn("inner group", out)
+        self.assertIn("[嵌套组]", out)
+        self.assertIn("KeyError", out)
+        self.assertIn("IndexError", out)
+        self.assertIn("子异常（共 4 个", out)
+
+
+class TestPythonEdgeCases(unittest.TestCase):
+    def test_stop_iteration_recognized(self):
+        """StopIteration 无 Error/Exception 后缀，PY_EXC 靠新增的 'Iteration' 后缀识别。"""
+        text = (
+            'Traceback (most recent call last):\n'
+            '  File "gen.py", line 4, in <module>\n'
+            '    next(iter([]))\n'
+            'StopIteration\n'
+        )
+        out, _ = parse_text(text)
+        self.assertIn("StopIteration", out)
+        self.assertNotIn("没有解析出异常块", out)
+        self.assertIn("gen.py:4", out)
+
+    def test_indent_tolerant_frames(self):
+        """pytest/IPython 风格的 4 空格缩进 File 行也能解析出帧。"""
+        text = (
+            'Traceback (most recent call last):\n'
+            '    File "test_app.py", line 12, in test_main\n'
+            '        main()\n'
+            '    File "app.py", line 5, in main\n'
+            '        return 1/0\n'
+            'ZeroDivisionError: division by zero\n'
+        )
+        out, _ = parse_text(text)
+        self.assertIn("test_app.py:12", out)
+        self.assertIn("app.py:5", out)
+
+
+class TestJavaSuppressed(unittest.TestCase):
+    SUPPRESSED_SAMPLE = (
+        'Exception in thread "main" java.lang.RuntimeException: main op failed\n'
+        '\tat com.example.Service.doWork(Service.java:20)\n'
+        '\tat com.example.App.main(App.java:8)\n'
+        '\tSuppressed: java.lang.IllegalStateException: close failed\n'
+        '\t\tat com.example.Resource.close(Resource.java:50)\n'
+        '\t\tat com.example.Service.doWork(Service.java:23)\n'
+        'Caused by: java.io.IOException: root io\n'
+        '\tat com.example.Connector.fetch(Connector.java:11)\n'
+        '\t... 2 more\n'
+    )
+
+    def test_suppressed_block_isolated_and_not_stealing_root(self):
+        out, _ = parse_text(self.SUPPRESSED_SAMPLE)
+        self.assertIn("[suppressed]", out)
+        self.assertIn("IllegalStateException: close failed", out)
+        # 根因是 Caused by 的 IOException，不是 suppressed
+        self.assertIn(">> 根因: java.io.IOException", out)
+        # suppressed 的帧出现在输出里（挂在 suppressed 节点下）
+        self.assertIn("Resource.close (Resource.java:50)", out)
+        # 主异常帧也还在
+        self.assertIn("App.main (App.java:8)", out)
+
+    def test_caused_fragment_parse_output(self):
+        """test_caused_fragment_detected 只测 detect；这里补 parse 输出断言。"""
+        text = (
+            'Caused by: java.sql.SQLException: Connection is not available\n'
+            '\tat com.example.OrderService.loadUser(OrderService.java:120)\n'
+        )
+        out, kind = parse_text(text)
+        self.assertEqual(kind, "java")
+        self.assertIn("SQLException", out)
+        self.assertIn("OrderService.loadUser", out)
+        self.assertIn("<- 根因", out)   # 单节点标根因 marker
 
 
 if __name__ == "__main__":
