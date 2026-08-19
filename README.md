@@ -8,6 +8,8 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Deps](https://img.shields.io/badge/依赖-仅标准库-2E8B57?style=flat-square)](./scripts/parse_traceback.py)
+[![Tests](https://img.shields.io/badge/tests-18%20passed-2E8B57?style=flat-square)](./tests/run_tests.py)
+[![Version](https://img.shields.io/badge/版本-v1.1.0-4B0082?style=flat-square)](./SKILL.md)
 [![Skill](https://img.shields.io/badge/类型-Agent%20Skill-4B0082?style=flat-square)](./SKILL.md)
 
 [快速开始](#-快速开始) · [架构总览](#-架构总览) · [核心技术亮点](#-核心技术亮点) · [项目结构](#-项目结构)
@@ -32,8 +34,8 @@
 
 ## 🚀 功能全景
 
-- 🐍 **Python 模式清单** — 可变性 / 控制流 / 并发 / 资源 / 数值 / 安全 7 类高频 bug 模式，每条均含"症状 → 根因 → 示例 → 验证 → 修复"五段式
-- ☕ **Java 模式清单** — NPE / 自动拆箱 / `==` 比较 / 集合并发 / 资源泄漏 / 时间与框架陷阱 / 安全 7 类，覆盖 `userMap.get(id).getName()` 这类经典翻车点
+- 🐍 **Python 模式清单** — 可变性 / 控制流 / 并发 / 资源 / 数值 / 安全 6 类高频 bug 模式，每条均含"症状 → 根因 → 示例 → 验证 → 修复"五段式
+- ☕ **Java 模式清单** — 空值 / 集合 / 并发 / 资源 / 数值时间 / 异常处理 / Spring 框架 / 安全 8 类，覆盖 `userMap.get(id).getName()` 这类经典翻车点
 - 🔍 **报错根因解析** — 粘贴报错文本先跑 `parse_traceback.py`，输出异常链（外层 → 根因）、抛出位置与完整帧列表，直接跳到 buggy file:line
 - 🔒 **安全核查清单** — 注入（SQL / 命令 / 路径穿越 / XXE）、认证与会话（IDOR / 慢哈希）、反序列化与动态执行、数据泄露脱敏、DoS 可用性，逐项确认"已检查且干净"或"发现问题"，不允许跳过
 - 📋 **分级报告** — Critical / High / Medium / Low 按严重度降序输出，每条含"问题 + 证据 + 修复 + 参考"，可追溯到具体模式条目
@@ -57,8 +59,8 @@ flowchart TB
 
     CTRL --> KB
     subgraph KB ["📚 知识层 · references/"]
-        PY["🐍 python-bug-patterns.md<br/>Python 7 类高频模式"]
-        JV["☕ java-bug-patterns.md<br/>Java 7 类高频模式"]
+        PY["🐍 python-bug-patterns.md<br/>Python 6 类高频模式"]
+        JV["☕ java-bug-patterns.md<br/>Java 8 类高频模式"]
         SEC["🔒 security-checklist.md<br/>五类安全核查项"]
         FMT["📋 report-format.md<br/>分级标准与报告格式"]
     end
@@ -77,6 +79,7 @@ flowchart TB
 | **证据三查验证**   | 位置可定位 / 未被后续处理 / 未被测试覆盖，三重过滤假阳性后才计入报告                                          | `SKILL.md` Validation 章节                                   |
 | **七类模式清单**   | 每条模式按"症状 → 根因 → 示例 → 验证 → 修复"五段式组织，可直接对照代码逐项核对                                | `references/python-bug-patterns.md` / `java-bug-patterns.md` |
 | **安全项不可跳过** | 安全检查清单逐项确认"已检查且干净"或"发现问题"，杜绝漏项                                                      | `references/security-checklist.md`                           |
+| **零依赖回归测试** | 18 用例断言解析输出与退出码（双样本/裸异常/多层 Caused by 链/反射帧跳过/格式拒绝/日志误判），改解析器即回归 | `tests/run_tests.py`                                        |
 
 ## 🛠️ 技术栈
 
@@ -90,20 +93,21 @@ flowchart TB
 ## 📁 项目结构
 
 ```
-Find Bugs/
+Find-Bugs-v1.0/
 ├── SKILL.md                      # 🎛️ 控制层：输入确认 → 决策路由 → 三查验证 → 分级输出
 ├── references/                   # 📚 知识库（bug 模式清单）
-│   ├── python-bug-patterns.md    # 🐍 Python 7 类高频 bug 模式
-│   ├── java-bug-patterns.md      # ☕ Java 7 类高频 bug 模式
+│   ├── python-bug-patterns.md    # 🐍 Python 6 类高频 bug 模式
+│   ├── java-bug-patterns.md      # ☕ Java 8 类高频 bug 模式
 │   ├── security-checklist.md     # 🔒 五类安全核查项
 │   └── report-format.md          # 📋 报告格式与严重度分级标准
 ├── scripts/
-│   └── parse_traceback.py        # 🔍 traceback / stack trace 根因解析器（181 行）
+│   └── parse_traceback.py        # 🔍 traceback / stack trace 根因解析器（194 行）
 ├── agents/
 │   └── openai.yaml               # 🤖 Agent 接口定义（display_name / 触发说明）
 └── tests/
     ├── sample_python_traceback.txt  # 🧪 Python 报错样本
-    └── sample_java_stacktrace.txt   # 🧪 Java 报错样本
+    ├── sample_java_stacktrace.txt   # 🧪 Java 报错样本
+    └── run_tests.py                 # 🧪 回归测试套件（18 用例，零依赖）
 ```
 
 > 逐文件深度导读（机制拆解、文件职责）见 [ZHIDAO.md](ZHIDAO.md)（可按需生成）。
@@ -119,15 +123,27 @@ Find Bugs/
 
 ### 1️⃣ 安装技能
 
-将本目录放入技能目录（以 WorkBuddy 为例）：
+将 `Find-Bugs-v1.0` 目录放入技能目录（以 WorkBuddy 为例）：
 
 ```bash
-# 用户级技能（跨项目可用）
-cp -r Find Bugs ~/.workbuddy/skills/
+# 用户级技能（跨项目可用）—— bash / macOS / Linux
+cp -r Find-Bugs-v1.0 ~/.workbuddy/skills/find-bugs
 
-# 或项目级技能（仅当前项目）
-cp -r Find Bugs <项目>/.workbuddy/skills/
+# 项目级技能（仅当前项目）
+cp -r Find-Bugs-v1.0 <项目>/.workbuddy/skills/find-bugs
 ```
+
+Windows PowerShell：
+
+```powershell
+# 用户级技能
+Copy-Item -Recurse .\Find-Bugs-v1.0 $HOME\.workbuddy\skills\find-bugs
+
+# 项目级技能
+Copy-Item -Recurse .\Find-Bugs-v1.0 <项目>\.workbuddy\skills\find-bugs
+```
+
+> 目标目录名用 `find-bugs` 与 SKILL.md 的 `name` 保持一致，WorkBuddy 才能按名字触发。
 
 ### 2️⃣ 触发审查
 
@@ -160,12 +176,21 @@ python scripts/parse_traceback.py tests/sample_python_traceback.txt
 python scripts/parse_traceback.py tests/sample_java_stacktrace.txt
 ```
 
+### 5️⃣ 运行回归测试
+
+```bash
+python tests/run_tests.py
+```
+
+18 个用例覆盖：双格式官方样本、裸异常（KeyboardInterrupt / SystemExit 无冒号）、单行异常、Java 多层 Caused by 链、反射帧跳过、日志文本防误判、普通文本拒绝（exit=2）。**改解析器后必须跑一遍，防止回归**。
+
 ## 🗺️ Roadmap
 
-- [x] Python / Java 双语言 bug 模式清单（各 7 类）
+- [x] Python / Java 双语言 bug 模式清单（Python 6 类 / Java 8 类）
 - [x] traceback / stack trace 双格式根因解析器
 - [x] 安全核查清单（注入 / 认证 / 反序列化 / 泄露 / DoS）
 - [x] 证据三查验证流水线
+- [x] 零依赖回归测试套件（18 用例）
 - [ ] 支持更多语言模式（Go / TypeScript）
 - [ ] 扩充测试样本库（并发、资源泄漏、安全场景）
 
