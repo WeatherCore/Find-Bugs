@@ -31,6 +31,16 @@
 - **验证**: 检查 String/Integer/Long 的 `==` 比较点
 - **修复**: 字符串一律 `equals`；包装类型用 `Objects.equals`
 
+### split 参数当普通字符串用
+- **症状**: `"a.b.c".split(".")` 得到空数组；IP/版本号拆分结果不对
+- **根因**: `split` 参数是正则表达式，`.` 匹配任意字符；`|`、`*`、`?` 等元字符同理
+- **示例**:
+  ```java
+  String[] parts = "192.168.0.1".split(".");  // 长度为 0！
+  ```
+- **验证**: 检查 split 参数是否含正则元字符（. | * + ? ( ) [ ] { } ^ $ \）
+- **修复**: `split("\\.")` 或 `split(Pattern.quote("."))`；简单场景可用 StringTokenizer
+
 ### BigDecimal 用 equals / 构造用 double
 - **症状**: `new BigDecimal(0.1)` 得到 0.1000000000000000055511…；`scale` 不同导致 equals 不等
 - **根因**: BigDecimal 用 double 构造引入二进制误差；`1.0` 与 `1.00` 的 equals 为 false
@@ -75,6 +85,18 @@
 - **验证**: 检查所有索引访问与循环边界
 - **修复**: 遍历用增强 for / stream；访问前判 `!isEmpty()`
 
+### Arrays.asList 的固定大小陷阱
+- **症状**: `list.add(...)` 抛 `UnsupportedOperationException`；`asList(int[])` 取出的元素类型是 int[] 而不是 int
+- **根因**: `Arrays.asList` 返回固定大小的内部 ArrayList（不支持增删）；基本类型数组不自动装箱为元素
+- **示例**:
+  ```java
+  List<String> list = Arrays.asList("a", "b");
+  list.add("c");                                    // UnsupportedOperationException
+  List<int[]> bad = Arrays.asList(new int[]{1, 2}); // 元素是 int[]，不是 Integer
+  ```
+- **验证**: 检查 asList 结果是否被 add/remove/set 之外的结构性修改；是否把基本类型数组直接传 asList
+- **修复**: 可变场景 `new ArrayList<>(Arrays.asList(...))`；基本类型用 `Arrays.stream(arr).boxed().toList()`
+
 ## 3. 并发
 
 ### 线程安全类误用
@@ -115,6 +137,17 @@
 - **验证**: 检查硬编码路径与工作目录假设
 - **修复**: `getResourceAsStream("/config.xml")`；配置文件放 classpath
 
+### 循环内 String += 拼接
+- **症状**: 拼接大数据量字符串时内存暴涨、GC 频繁、接口响应慢
+- **根因**: String 不可变，`+=` 每次创建新对象，循环 n 次产生 O(n²) 拷贝
+- **示例**:
+  ```java
+  String sql = "";
+  for (int id : ids) sql += "'" + id + "',";   // O(n²)
+  ```
+- **验证**: 检查循环体内的字符串拼接；大数据量聚合/日志场景
+- **修复**: `StringBuilder.append()`；SQL 用 IN 参数占位符批量
+
 ## 5. 数值与时间
 
 ### 整数溢出
@@ -147,6 +180,20 @@
 - **根因**: `log.info("login user=" + user)` 直接打对象 toString 或敏感字段
 - **验证**: 检查日志语句引用的字段
 - **修复**: 脱敏工具/只打 ID 不打印敏感字段
+
+### switch 分支穿透（fall-through）
+- **症状**: 匹配一个 case 却执行了后续所有 case；状态被连带修改、日志多打
+- **根因**: case 块末尾漏 break/return/throw，执行流穿透到下一个 case
+- **示例**:
+  ```java
+  switch (type) {
+      case 1: doA();        // 漏 break
+      case 2: doB();        // type=1 时 doB 也被执行
+      default: doC();
+  }
+  ```
+- **验证**: 检查每个 case 块是否以 break/return/throw 结尾
+- **修复**: 每个 case 加 break/return；故意穿透必须显式注释 `// fall through`（仅限共享逻辑的空 case）
 
 ## 7. 框架特定（Spring）
 
