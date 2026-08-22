@@ -67,7 +67,7 @@
 
 ### 异常吞没
 - **症状**: 程序不报错但行为静默错误；`except:` 或 `except Exception: pass`
-- **根因**: 空 except 吞掉异常；`except Exception` 会吞掉 KeyboardInterrupt/SystemExit（BaseException 子类）
+- **根因**: 裸 `except:` 吞掉一切，连 KeyboardInterrupt/SystemExit 这类 BaseException 子类也不例外；`except Exception` 捕获不到这两个，但 `pass` 会让其余所有常规异常静默消失
 - **示例**:
   ```python
   try:
