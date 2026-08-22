@@ -12,6 +12,11 @@ jump straight to the buggy file:line.
 
 Handles bare exception lines without a message (e.g. a lone "KeyboardInterrupt"
 on Python 3.11+) as well as chained ("Caused by" / "During handling") blocks.
+Also handles: custom exception names without the Error/Exception suffix,
+SyntaxError frames whose File line has no ", in <func>" part, sub-exception
+locations inside ExceptionGroups, plain tracebacks mixed with an
+ExceptionGroup in the same paste, and Java throwables named without the
+Exception/Error suffix under an "Exception in thread" prefix.
 
 Exit codes: 0 = parsed OK, 2 = format not recognized.
 """
@@ -40,7 +45,9 @@ def detect(text):
     )
     has_caused = "Caused by: " in text
     has_at_frame = re.search(r"^\s*at [\w.$]+\([^)]*\)", text, re.M)
-    if has_at_frame and (has_java_exc_line or has_caused):
+    # "Exception in thread" 行首前缀 + at 帧：自定义异常类名（无 Exception/Error 后缀）也判 java
+    has_thread_prefix = re.search(r'^\s*Exception in thread "', text, re.M)
+    if has_at_frame and (has_java_exc_line or has_caused or has_thread_prefix):
         return "java"
     return None
 
@@ -48,8 +55,9 @@ def detect(text):
 # ---------------- Python ----------------
 
 PY_TRACEBACK = re.compile(r"^Traceback \(most recent call last\):", re.M)
-# 前缀允许任意空格/tab（兼容 pytest/IPython 的 4 空格或 tab 缩进变体）
-PY_FRAME = re.compile(r'^[ \t]*File "([^"]+)", line (\d+), in (.+)$')
+# 前缀允许任意空格/tab（兼容 pytest/IPython 的 4 空格或 tab 缩进变体）；
+# ", in <func>" 可选——SyntaxError 的顶层 File 行没有这一段
+PY_FRAME = re.compile(r'^[ \t]*File "([^"]+)", line (\d+)(?:, in (.+))?$')
 # 后缀白名单加 Iteration(StopIteration/StopAsyncIteration) 与 Group(ExceptionGroup/BaseExceptionGroup)
 PY_EXC = re.compile(r"^([\w.]+(?:Error|Exception|Interrupt|Exit|Warning|Iteration|Group)[\w.]*)(?::\s?(.*))?$")
 PY_NOTE = re.compile(r"^(During handling of the above exception|The above exception was the direct cause)")
@@ -71,9 +79,14 @@ def parse_python(text):
                 continue
             if exc is None and PY_NOTE.match(line):
                 continue
-            if exc is None and PY_EXC.match(line):
+            if exc is None:
                 em = PY_EXC.match(line)
-                exc = {"type": em.group(1), "message": em.group(2) or ""}
+                if em:
+                    exc = {"type": em.group(1), "message": em.group(2) or ""}
+                elif line and not line[0].isspace():
+                    # 兜底：列 0 非空行按异常行处理（自定义异常名可无 Error/Exception 等后缀）
+                    etype, sep, msg = line.partition(":")
+                    exc = {"type": etype, "message": msg.lstrip() if sep else ""}
         if exc:
             blocks.append({"frames": frames, "exception": exc})
 
@@ -85,7 +98,11 @@ def parse_python(text):
     for i, blk in enumerate(blocks, 1):
         exc, frames = blk["exception"], blk["frames"]
         site = frames[-1] if frames else None
-        site_str = f'{site["file"]}:{site["line"]} (in {site["func"]})' if site else "(无帧信息)"
+        if site:
+            site_str = f'{site["file"]}:{site["line"]}' + (
+                f' (in {site["func"]})' if site["func"] else "")
+        else:
+            site_str = "(无帧信息)"
         marker = "  <- 根因" if i == len(blocks) else ""
         exc_str = f'{exc["type"]}: {exc["message"]}' if exc["message"] else exc["type"]
         out.append(f"  {i}. {exc_str}")
@@ -95,7 +112,8 @@ def parse_python(text):
     for i, blk in enumerate(blocks, 1):
         out.append(f"  -- 异常 {i}: {blk['exception']['type']} --")
         for f in blk["frames"]:
-            out.append(f'    {f["file"]}:{f["line"]} in {f["func"]}')
+            out.append(f'    {f["file"]}:{f["line"]}' + (
+                f' in {f["func"]}' if f["func"] else ""))
     if len(blocks) > 1:
         out.append("")
         root = blocks[-1]
@@ -129,24 +147,29 @@ def parse_exception_group(text):
 
     扁平化输出：顶层组异常 + 顶层 frame + 所有子异常（含嵌套组的子异常）。
     嵌套组本身作为子异常列出并标记 [嵌套组]，其子异常紧随其后平铺。
+    每个子异常附自己的抛出位置（其 traceback 的最后一帧）。
     """
     top_exc = None
     top_frames = []
     subs = []
+    pending = []   # File 帧先积累，由紧随其后的第一个异常行认领（顶层或子异常）
     for line in text.splitlines():
         if PY_GROUP_HEADER.match(line) or PY_GROUP_SEP.match(line):
             continue
         fm = PY_GROUP_FRAME.match(line)
-        if fm and top_exc is None:
-            top_frames.append({"file": fm.group(1), "line": int(fm.group(2)), "func": fm.group(3)})
+        if fm:
+            pending.append({"file": fm.group(1), "line": int(fm.group(2)), "func": fm.group(3)})
             continue
         em = PY_GROUP_EXC.match(line)
         if em:
             etype, emsg = em.group(1), (em.group(2) or "")
+            frames, pending = pending, []
             if top_exc is None:
                 top_exc = {"type": etype, "message": emsg}
+                top_frames = frames
             else:
-                subs.append({"type": etype, "message": emsg, "is_group": _is_group_type(etype)})
+                subs.append({"type": etype, "message": emsg,
+                             "is_group": _is_group_type(etype), "frames": frames})
             continue
 
     out = ["==== Python ExceptionGroup ====", ""]
@@ -166,12 +189,20 @@ def parse_exception_group(text):
             smsg = f'{s["type"]}: {s["message"]}' if s["message"] else s["type"]
             tag = "  [嵌套组]" if s["is_group"] else ""
             out.append(f'  {i}. {smsg}{tag}')
+            sf = s["frames"][-1] if s["frames"] else None
+            if sf:
+                loc = f'{sf["file"]}:{sf["line"]}' + (
+                    f' (in {sf["func"]})' if sf["func"] else "")
+                out.append(f'     位置: {loc}')
     return out
 
 
 # ---------------- Java ----------------
 
 JAVA_EXC_LINE = re.compile(r'^(?:Exception in thread "[^"]*" )?([\w.$]+(?:Exception|Error))(?::\s?(.*))?$')
+# 带 "Exception in thread" 前缀时类名不限后缀（自定义异常如 com.foo.PaymentTimeout）；
+# 前缀本身足够独特，不会误吞普通文本
+JAVA_EXC_LINE_LOOSE = re.compile(r'^(Exception in thread "[^"]*" )([\w.$]+)(?::\s?(.*))?$')
 JAVA_AT = re.compile(r"^\s*at ([^\s(]+)\(([^)]*)\)")
 JAVA_CAUSED = re.compile(r"^Caused by: ([\w.$]+)(?::\s?(.*))?$")
 JAVA_SUPPRESSED = re.compile(r"^Suppressed: ([\w.$]+)(?::\s?(.*))?$")
@@ -207,6 +238,11 @@ def parse_java(text):
             em = JAVA_EXC_LINE.match(stripped)
             if em:
                 current = {"type": em.group(1), "message": em.group(2) or "", "frames": [], "suppressed": False}
+                chain.append(current)
+                continue
+            lm = JAVA_EXC_LINE_LOOSE.match(stripped)
+            if lm:
+                current = {"type": lm.group(2), "message": lm.group(3) or "", "frames": [], "suppressed": False}
                 chain.append(current)
             continue
         am = JAVA_AT.match(line)
@@ -253,6 +289,20 @@ def parse_java(text):
     return out
 
 
+def parse_any(text, kind):
+    """按 detect 结果分发到对应解析器（main 与测试共用，避免入口逻辑分叉）。"""
+    if kind == "python_group":
+        lines = parse_exception_group(text)
+        # 同一粘贴里混有普通 traceback（列 0 头）时，两段都要解析，不能只留组段
+        plain = parse_python(text)
+        if not any("没有解析出异常块" in l for l in plain):
+            lines += [""] + plain
+        return lines
+    if kind == "python":
+        return parse_python(text)
+    return parse_java(text)
+
+
 def main():
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         try:
@@ -265,13 +315,7 @@ def main():
         print("无法识别格式：既不是 Python traceback 也不是 Java stack trace。")
         print("用法: python parse_traceback.py <error_file.txt>   或   cat err.txt | python parse_traceback.py")
         sys.exit(2)
-    if kind == "python_group":
-        lines = parse_exception_group(text)
-    elif kind == "python":
-        lines = parse_python(text)
-    else:
-        lines = parse_java(text)
-    print("\n".join(lines))
+    print("\n".join(parse_any(text, kind)))
     sys.exit(0)
 
 

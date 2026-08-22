@@ -14,6 +14,11 @@ Covers:
   - plain text rejection with exit code 2
   - business-frame-first selection over JVM/reflection frames
   - empty-message output has no trailing colon
+  - custom exception names without the Error/Exception suffix (Python fallback
+    column-0 line + Java loose "Exception in thread" prefix match)
+  - SyntaxError frames whose File line has no ", in <func>"
+  - sub-exception locations inside ExceptionGroups
+  - plain traceback + ExceptionGroup mixed in one paste (both sections kept)
 """
 import importlib.util
 import subprocess
@@ -34,13 +39,12 @@ spec.loader.exec_module(ptb)
 
 
 def parse_text(text, kind=None):
-    """Detect format (or force one) and run the matching parser; return output str + kind."""
+    """Detect format (or force one) and run the matching parser; return output str + kind.
+
+    与 main() 共用 parse_any，保证测试走的就是 CLI 同一条分发路径。
+    """
     kind = kind or ptb.detect(text)
-    if kind == "python_group":
-        return "\n".join(ptb.parse_exception_group(text)), kind
-    if kind == "python":
-        return "\n".join(ptb.parse_python(text)), kind
-    return "\n".join(ptb.parse_java(text)), kind
+    return "\n".join(ptb.parse_any(text, kind)), kind
 
 
 def run_script(text):
@@ -318,6 +322,107 @@ class TestJavaSuppressed(unittest.TestCase):
         self.assertIn("SQLException", out)
         self.assertIn("OrderService.loadUser", out)
         self.assertIn("<- 根因", out)   # 单节点标根因 marker
+
+
+# ---- v1.2.1 新增回归：自定义异常名 / SyntaxError 帧 / 子异常位置 / 混合粘贴 / Java 自定义类名 ----
+
+class TestPythonCustomExceptionName(unittest.TestCase):
+    def test_no_suffix_exception_name(self):
+        """自定义异常名无 Error/Exception 等后缀时，整块不能当'无异常'丢弃。"""
+        text = (
+            'Traceback (most recent call last):\n'
+            '  File "pay.py", line 8, in charge\n'
+            '    gateway.submit(order)\n'
+            'PaymentTimeout: gateway did not respond within 5s\n'
+        )
+        out, _ = parse_text(text)
+        self.assertIn("PaymentTimeout", out)
+        self.assertIn("gateway did not respond", out)
+        self.assertIn("pay.py:8", out)
+        self.assertNotIn("没有解析出异常块", out)
+
+    def test_syntax_error_frame_without_in(self):
+        """SyntaxError 顶层 File 行没有 ', in xxx'，帧与位置不能丢。"""
+        text = (
+            'Traceback (most recent call last):\n'
+            '  File "t.py", line 1\n'
+            '    print("hi"\n'
+            '          ^\n'
+            'SyntaxError: unterminated string literal\n'
+        )
+        out, _ = parse_text(text)
+        self.assertIn("SyntaxError", out)
+        self.assertIn("t.py:1", out)
+        self.assertNotIn("无帧信息", out)
+        self.assertNotIn("in None", out)
+
+
+class TestMixedGroupAndPlain(unittest.TestCase):
+    MIXED = (
+        'Traceback (most recent call last):\n'
+        '  File "a.py", line 2, in <module>\n'
+        '    f()\n'
+        'ZeroDivisionError: division by zero\n'
+        '\n'
+        '  + Exception Group Traceback (most recent call last):\n'
+        '  |   File "g.py", line 5, in gen\n'
+        '  | ExceptionGroup: grp (1 sub-exception)\n'
+        '  +-+---------------- 1 ----------------\n'
+        '    | ValueError: inner\n'
+        '    +------------------------------------\n'
+    )
+
+    def test_mixed_detected_as_group(self):
+        self.assertEqual(ptb.detect(self.MIXED), "python_group")
+
+    def test_both_sections_parsed(self):
+        """普通 traceback 与异常组混在同一段粘贴里时，两段都要输出。"""
+        out, _ = parse_text(self.MIXED)
+        self.assertIn("==== Python ExceptionGroup ====", out)
+        self.assertIn("==== Python Traceback ====", out)
+        self.assertIn("ZeroDivisionError", out)
+        self.assertIn("ValueError: inner", out)
+
+
+EG_WITH_SUB_FRAMES = (
+    '  + Exception Group Traceback (most recent call last):\n'
+    '  |   File "g.py", line 5, in gen\n'
+    '  | ExceptionGroup: grp (2 sub-exceptions)\n'
+    '  +-+---------------- 1 ----------------\n'
+    '    | Traceback (most recent call last):\n'
+    '    |   File "inner1.py", line 9, in step\n'
+    '    | ValueError: inner one\n'
+    '    +---------------- 2 ----------------\n'
+    '    | Traceback (most recent call last):\n'
+    '    |   File "inner2.py", line 4, in step\n'
+    '    | TypeError: inner two\n'
+    '    +------------------------------------\n'
+)
+
+
+class TestGroupSubLocations(unittest.TestCase):
+    def test_sub_exception_own_location(self):
+        """子异常自己 traceback 里的 File 帧要变成各自的抛出位置，而不是丢弃。"""
+        out, _ = parse_text(EG_WITH_SUB_FRAMES)
+        self.assertIn("inner1.py:9", out)
+        self.assertIn("inner2.py:4", out)
+        self.assertIn("ValueError: inner one", out)
+        self.assertIn("TypeError: inner two", out)
+
+
+class TestJavaCustomException(unittest.TestCase):
+    def test_custom_class_name_with_thread_prefix(self):
+        """自定义异常类名（无 Exception/Error 后缀）+ 线程前缀 + at 帧应判 java 并解析。"""
+        text = (
+            'Exception in thread "main" com.foo.PaymentTimeout: gateway timeout\n'
+            '\tat com.foo.CheckoutService.pay(CheckoutService.java:42)\n'
+            '\tat com.foo.App.main(App.java:7)\n'
+        )
+        self.assertEqual(ptb.detect(text), "java")
+        out, _ = parse_text(text)
+        self.assertIn("com.foo.PaymentTimeout", out)
+        self.assertIn("CheckoutService.pay (CheckoutService.java:42)", out)
+        self.assertIn("<- 根因", out)
 
 
 if __name__ == "__main__":
