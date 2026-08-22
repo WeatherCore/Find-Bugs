@@ -8,8 +8,8 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Deps](https://img.shields.io/badge/依赖-仅标准库-2E8B57?style=flat-square)](./scripts/parse_traceback.py)
-[![Tests](https://img.shields.io/badge/tests-25%20passed-2E8B57?style=flat-square)](./tests/run_tests.py)
-[![Version](https://img.shields.io/badge/版本-v1.2.0-4B0082?style=flat-square)](./SKILL.md)
+[![Tests](https://img.shields.io/badge/tests-31%20passed-2E8B57?style=flat-square)](./tests/run_tests.py)
+[![Version](https://img.shields.io/badge/版本-v1.2.1-4B0082?style=flat-square)](./SKILL.md)
 [![Skill](https://img.shields.io/badge/类型-Agent%20Skill-4B0082?style=flat-square)](./SKILL.md)
 
 [快速开始](#-快速开始) · [架构总览](#-架构总览) · [核心技术亮点](#-核心技术亮点) · [项目结构](#-项目结构)
@@ -81,7 +81,7 @@ flowchart TB
 | **证据三查验证**   | 位置可定位 / 未被后续处理 / 未被测试覆盖，三重过滤假阳性后才计入报告                                          | `SKILL.md` Validation 章节                                   |
 | **双语言模式清单**   | 每条模式按"症状 → 根因 → 示例 → 验证 → 修复"五段式组织，可直接对照代码逐项核对                                | `references/python-bug-patterns.md` / `java-bug-patterns.md` |
 | **安全项不可跳过** | 安全检查清单逐项确认"已检查且干净"或"发现问题"，杜绝漏项                                                      | `references/security-checklist.md`                           |
-| **零依赖回归测试** | 25 用例断言解析输出与退出码（双样本/裸异常/多层 Caused by 链/反射帧跳过/格式拒绝/日志误判/ExceptionGroup 扁平化/Java Suppressed 抑制块/缩进容错），改解析器即回归 | `tests/run_tests.py`                                        |
+| **零依赖回归测试** | 31 用例断言解析输出与退出码（双样本/裸异常/多层 Caused by 链/反射帧跳过/格式拒绝/日志误判/ExceptionGroup 扁平化与子异常位置/Java Suppressed 抑制块/缩进容错/自定义异常名/SyntaxError 帧/混合粘贴双段解析），改解析器即回归 | `tests/run_tests.py`                                        |
 
 ## 🛠️ 技术栈
 
@@ -103,13 +103,13 @@ Find-Bugs-v1.0/
 │   ├── security-checklist.md     # 🔒 五类安全核查项
 │   └── report-format.md          # 📋 报告格式与严重度分级标准
 ├── scripts/
-│   └── parse_traceback.py        # 🔍 traceback / stack trace 根因解析器（194 行）
+│   └── parse_traceback.py        # 🔍 traceback / stack trace 根因解析器（323 行）
 ├── agents/
 │   └── openai.yaml               # 🤖 Agent 接口定义（display_name / 触发说明）
 └── tests/
     ├── sample_python_traceback.txt  # 🧪 Python 报错样本
     ├── sample_java_stacktrace.txt   # 🧪 Java 报错样本
-    └── run_tests.py                 # 🧪 回归测试套件（25 用例，零依赖）
+    └── run_tests.py                 # 🧪 回归测试套件（31 用例，零依赖）
 ```
 
 > 逐文件深度导读（机制拆解、文件职责）见 [ZHIDAO.md](ZHIDAO.md)（可按需生成）。
@@ -184,7 +184,7 @@ python scripts/parse_traceback.py tests/sample_java_stacktrace.txt
 python tests/run_tests.py
 ```
 
-18 个用例覆盖：双格式官方样本、裸异常（KeyboardInterrupt / SystemExit 无冒号）、单行异常、Java 多层 Caused by 链、反射帧跳过、日志文本防误判、普通文本拒绝（exit=2）。**改解析器后必须跑一遍，防止回归**。
+31 个用例覆盖：双格式官方样本、裸异常（KeyboardInterrupt / SystemExit 无冒号）、单行异常、Java 多层 Caused by 链、反射帧跳过、日志文本防误判、普通文本拒绝（exit=2）、ExceptionGroup（含嵌套组与子异常抛出位置）、Java Suppressed 抑制块、缩进容错、自定义异常名（Python 无后缀兜底 / Java 线程前缀）、SyntaxError 无 `, in` 帧、普通 traceback 与异常组混合粘贴双段解析。**改解析器后必须跑一遍，防止回归**。
 
 ## 🗺️ Roadmap
 
@@ -192,9 +192,10 @@ python tests/run_tests.py
 - [x] traceback / stack trace 双格式根因解析器
 - [x] 安全核查清单（注入 / 认证 / 反序列化 / 泄露 / DoS）
 - [x] 证据三查验证流水线
-- [x] 零依赖回归测试套件（25 用例）
+- [x] 零依赖回归测试套件（31 用例）
 - [x] Python 3.11+ ExceptionGroup 与 Java Suppressed 抑制异常块解析
 - [x] pytest/IPython 非标准缩进 File 行与 StopIteration 等无后缀异常兼容
+- [x] 自定义异常名（无标准后缀）、SyntaxError 帧位置、混合粘贴双段解析与子异常抛出位置（v1.2.1）
 - [ ] 支持更多语言模式（Go / TypeScript）
 - [ ] 扩充测试样本库（并发、资源泄漏、安全场景）
 

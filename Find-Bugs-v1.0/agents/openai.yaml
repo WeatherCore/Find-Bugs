@@ -1,12 +1,13 @@
-version: "1.2.0"
+version: "1.2.1"
 interface:
   display_name: "Find Bugs"
   short_description: "给 Python / Java 代码系统化找 bug、审查代码、定位报错，输出带证据的分级问题清单。"
   description: >
     输入本地项目、git 分支变更或粘贴的代码与报错文本，按严重度分级输出带证据的问题清单。
     证据三查（位置可定位 / 未被处理 / 未被测试覆盖）防假阳性；内置 parse_traceback.py
-    解析 Python traceback 与 Java stack trace（含裸异常、多层 Caused by 链、Python 3.11+ ExceptionGroup、Java Suppressed 抑制块），直达根因。
-    只报告不修改代码，零第三方依赖，附 25 用例回归测试。
+    解析 Python traceback 与 Java stack trace（含裸异常、多层 Caused by 链、Python 3.11+ ExceptionGroup、
+    Java Suppressed 抑制块、自定义异常名、SyntaxError 帧与混合粘贴），直达根因。
+    只报告不修改代码，零第三方依赖，附 31 用例回归测试。
   default_prompt: "Use $find-bugs to review this code for bugs before we continue."
 skills:
   - parse_traceback
