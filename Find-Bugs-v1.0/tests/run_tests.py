@@ -425,6 +425,40 @@ class TestJavaCustomException(unittest.TestCase):
         self.assertIn("<- 根因", out)
 
 
+# ---- v1.3.0 新增回归：误判防回归负样本（detect 必须返回 None，避免把普通文本误判为 trace） ----
+
+class TestNegativeDetection(unittest.TestCase):
+    """正样本全绿只能证明该识别的都识别了；负样本证明不该识别的没被误吞。
+    这类用例专门防御"日志/文档里恰好出现 traceback 片段字样"的假阳性。
+    """
+
+    def test_caused_by_in_prose_not_java(self):
+        """普通文本含 'Caused by:' 字样但无 at 帧 → 不应判 java。"""
+        text = (
+            'Something broke yesterday.\n'
+            'Caused by: bad weather actually.\n'
+            'We fixed it today.\n'
+        )
+        self.assertIsNone(ptb.detect(text))
+
+    def test_at_frame_in_prose_not_java(self):
+        """普通文本含 'at com.foo.Bar(File.java:1)' 字样但无 Exception 行/Caused by/线程前缀 → 不应判 java。"""
+        text = (
+            'See the call at com.foo.Bar(File.java:1) for context.\n'
+            'It is just a reference in our docs.\n'
+        )
+        self.assertIsNone(ptb.detect(text))
+
+    def test_plain_paragraph_with_no_traceback_markers(self):
+        """纯英文段落，无任何 traceback/stack trace 标志 → None。"""
+        text = (
+            'The user reported an issue with the login page.\n'
+            'We checked the logs and found nothing unusual.\n'
+            'Closing as not reproducible.\n'
+        )
+        self.assertIsNone(ptb.detect(text))
+
+
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         try:
