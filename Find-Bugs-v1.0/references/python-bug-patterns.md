@@ -126,6 +126,37 @@
 - **验证**: 检查 `async def` 调用处是否都 await；检查 await 点之间是否有共享可变数据
 - **修复**: 补齐 await；跨任务共享用 asyncio.Lock / 消息传递
 
+### gather(return_exceptions=True) 静默吞异常
+- **症状**: 子任务抛了异常但程序继续，结果里混着异常对象；调用方拿到 `Exception` 实例当正常返回值用
+- **根因**: `asyncio.gather(*tasks, return_exceptions=True)` 把子任务异常包装成返回值，不抛出；调用方不逐个 `isinstance(r, Exception)` 检查就静默吞掉
+- **示例**:
+  ```python
+  results = await asyncio.gather(*fetch_tasks, return_exceptions=True)
+  # results 里可能混着 TimeoutError / ConnectionError，没人检查
+  total = sum(results)   # 遇到异常实例会 TypeError 或算出错误结果
+  ```
+- **验证**: 检查 `return_exceptions=True` 的 gather 调用点，下游是否逐个 `isinstance(r, BaseException)` 过滤
+- **修复**: 不要默认开 `return_exceptions=True`；必须开时，消费前显式过滤并记录异常：`for r in results: if isinstance(r, BaseException): log.warning("task failed: %r", r)`
+
+### wait_for 超时取消的异常边界
+- **症状**: `asyncio.wait_for` 超时后，被取消的协程内部 `CancelledError` 被 except Exception 捕获并吞掉；3.11+ 上 `TimeoutError` 与 `asyncio.TimeoutError` 别名混淆判断
+- **根因**: `wait_for` 超时会向子协程注入 `CancelledError`，子协程若用 `except Exception` 会误捕（CancelledError 在 3.8+ 是 BaseException 子类，但仍可能被裸 except 吞）；3.11+ `asyncio.TimeoutError` 改为内置 `TimeoutError` 别名，旧代码 `except asyncio.TimeoutError` 仍可，但混用时易判错类型
+- **验证**: 检查被 `wait_for` 包裹的协程体内是否有 `except Exception` / 裸 `except`；超时分支是否精确捕获 `TimeoutError`/`asyncio.TimeoutError`
+- **修复**: 子协程内 `except asyncio.CancelledError: raise`（先重抛再处理其它异常）；超时分支用 `except (TimeoutError, asyncio.TimeoutError)` 兼容 3.10/3.11+
+
+### TaskGroup（3.11+）取消与异常组交织
+- **症状**: `async with asyncio.TaskGroup()` 内一个任务抛错，其余任务被取消，取消又可能抛 `CancelledError`，最终 `ExceptionGroup` 里混着原始异常 + 取消异常，定位根因困难
+- **根因**: TaskGroup 的"任一失败即取消其余"语义会放大异常数量；被取消任务若在 `finally` 里又抛新异常会进 suppressed；与 `ExceptionGroup` 嵌套时定位困难
+- **示例**:
+  ```python
+  async with asyncio.TaskGroup() as tg:
+      tg.create_task(fetch_a())
+      tg.create_task(fetch_b())   # fetch_b 抛 ValueError → fetch_a 被取消
+  # 退出时抛 ExceptionGroup(ValueError, CancelledError) —— 真正的根因被淹没
+  ```
+- **验证**: 检查 TaskGroup 内任务是否都做了精确异常处理；`finally` 块是否可能抛新异常；解析 ExceptionGroup 时是否区分根因异常与取消副作用
+- **修复**: 子任务内部精确捕获并转换自己的异常（避免蔓延）；不要在 `finally` 里抛；解析报错时先跑 `scripts/parse_traceback.py` 拿到异常组扁平化结果，定位非 CancelledError 的根因
+
 ## 4. 资源与 I/O
 
 ### 资源未关闭
