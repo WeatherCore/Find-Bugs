@@ -1,0 +1,57 @@
+# Changelog
+
+本文件记录 Find-Bugs 技能的关键演进。版本号遵循语义化版本（解析器/知识库的破坏性或重要新增升 minor，补丁修订升 patch）。
+
+## [v1.3.0] — 2026-08-26
+
+### 新增
+- **`tests/selftest.sh`**：统一自检入口，调用 `run_tests.py` 并提取 `Ran N tests ... OK` 汇总行作为可视信号；兼容 Windows Git Bash / macOS / Linux（自动用 cygpath 转换路径）。
+- **CHANGELOG.md**：本文件，补齐版本演进记录。
+- Python 并发模式新增 3 条 asyncio 高频陷阱：`gather(return_exceptions=True)` 静默吞异常、`wait_for` 超时取消的 `CancelledError` 边界、`TaskGroup`（3.11+）取消与异常组交织。
+- Java 资源类新增 `try-with-resources` 关闭顺序与依赖陷阱（声明逆序关闭、依赖资源提前关闭报错、关闭异常进 suppressed）。
+- 安全核查清单新增「请求伪造与重放」小节：SSRF（webhook/URL 抓取白名单 + 内网拦截 + 重定向二次校验）、重放攻击（nonce+timestamp+签名）、开放重定向、HTTP 请求拆分；认证与会话补 CSRF（SameSite + token）与会话固定。
+- 报告格式新增「无发现」最小化模板，禁止为凑数把"待确认"或风格建议升格为发现。
+- 测试新增 3 个误判防回归负样本（普通文本含 `Caused by:` / `at com.foo(...)` / 纯段落 → detect 必须返回 None）。
+
+### 变更
+- SKILL.md Workflow 第 1 步「确认输入」语义收紧：默认不打断，仅在歧义时发问。
+- Decision Tree 非 Python/Java 兜底显式分流：禁止走 Py/Java 专属模式（避免可变默认参数、Arrays.asList 等产生假阳性），仅用通用语言无关模式 + 报告头部声明"该语言未深度覆盖"。
+- git 分支审查补 base 默认链：`git merge-base origin/main HEAD` → 退回 `main`/`master` → 仍无则提示用户指定。
+
+### 已知边界（不在本版修复范围，登记待后续）
+- 纯文本段落若恰好以 `Traceback (most recent call last):` 开头但无实际 File 帧，detect 会返回 `python`，parse 的列 0 兜底逻辑可能把后续普通文本行误当异常行输出（不报"没有解析出异常块"）。现有 `test_plain_text_no_blocks` 覆盖的是尾部空场景；该边界需后续收紧 PY_EXC 后缀白名单或要求异常行必须含冒号。
+
+## [v1.2.1] — 2026-08-22
+
+### 新增
+- 自定义异常名（无 Error/Exception 后缀）：Python 列 0 兜底 + Java `Exception in thread` 前缀宽松匹配。
+- SyntaxError 顶层 File 行无 `, in <func>` 的帧解析。
+- ExceptionGroup 子异常抛出位置解析（子异常自己 traceback 的 File 帧）。
+- 普通 traceback 与 ExceptionGroup 混合粘贴双段解析。
+- 测试 25 → 31 用例。
+
+### 变更
+- README 升级 v1.2.1，徽章与 Roadmap 同步。
+
+## [v1.2.0] — 2026-08-19
+
+### 新增
+- Python 3.11+ ExceptionGroup traceback 解析（扁平化输出顶层组 + 全部子异常含嵌套组）。
+- Java try-with-resources 的 `Suppressed:` 抑制异常块独立成链节点，根因仍归最后一个 Caused by。
+- pytest/IPython 非标准缩进（4 空格/tab）File 行容错。
+- StopIteration/StopAsyncIteration 无后缀异常识别（PY_EXC 新增 `Iteration` 后缀）。
+- 测试用例扩充至 25。
+
+### 变更
+- 知识库修正：`except Exception` 表述——它捕获不到 KeyboardInterrupt/SystemExit，能吞两者的是裸 `except:`。
+- README 七类数字勘误，功能全景/Roadmap/亮点表补新能力。
+
+## [v1.0] — 2026-08-19
+
+### 初始版本
+- Python 6 类高频 bug 模式（可变性 / 控制流 / 并发 / 资源 / 数值 / 安全）。
+- Java 8 类高频 bug 模式（空值 / 集合 / 并发 / 资源 / 数值时间 / 异常处理 / Spring / 安全）。
+- 安全核查清单 5 类（注入 / 认证 / 反序列化 / 泄露 / DoS）。
+- `parse_traceback.py` 双格式根因解析器：Python traceback + Java stack trace，业务帧优先（跳过 reflect/jdk.internal）。
+- 证据三查验证流水线（位置可定位 / 未被处理 / 未被测试覆盖）。
+- 零依赖回归测试套件。
