@@ -1,6 +1,6 @@
 ---
 name: find-bugs
-version: 1.2.1
+version: 1.3.0
 description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、排查报错。Use when asked to 找bug/找 bug/审查代码/review code/代码走查/排查问题/debug/分析 traceback 或 stack trace/报错定位/检查并发或安全漏洞。适用于本地项目文件、git 分支变更或粘贴的代码片段与报错文本，输出按严重度分级、带证据的问题清单，不修改代码。
 ---
 
@@ -11,6 +11,8 @@ description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、�
 
 ## Workflow
 1. **确认输入**：审查对象是本地文件/项目、git 分支变更，还是粘贴的代码片段/报错文本？
+   - **默认不打断**：上下文已含可审查对象（粘贴了代码/报错、指定了路径/分支、用户在 Find-Bugs 调用前给了文件）→ 直接进入第 2 步，不向用户复述"请确认输入"。
+   - **仅歧义时发问**：上下文同时出现多种输入、或所指对象不明确（如"看看这个项目"但没给路径）→ 才发一次问澄清范围。
 2. **分类路由**：按 Decision Tree 判定走 Python / Java / 安全 / 通用逻辑哪条路径。
 3. **完整侦察**：读取每个涉及文件的完整内容（绝不只看片段下结论）；git 分支审查需拿到完整 diff 并逐个读变更文件。
 4. **逐类排查**：按对应 references 的模式清单逐项核对，每条发现先打标记。
@@ -22,8 +24,8 @@ description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、�
 - **Python 代码/项目** → 按 `references/python-bug-patterns.md` 逐类排查
 - **Java 项目** → 按 `references/java-bug-patterns.md` 逐类排查
 - 涉及认证、输入解析、数据库、网络、反序列化 → 追加 `references/security-checklist.md`
-- 审查 **git 分支变更** → 用 `git diff <base>...HEAD`（base 可用 `git merge-base <base> HEAD` 求得）获取变更集，再读每个变更文件的完整上下文
-- 其他语言/纯逻辑片段 → 用 Python 模式中与语言无关的部分兜底：空引用、资源泄漏、边界条件、并发共享、异常吞没
+- 审查 **git 分支变更** → 用 `git diff <base>...HEAD`（base 默认链：`git merge-base origin/main HEAD` → 退回 `main`/`master` → 仍无则提示用户指定）获取变更集，再读每个变更文件的完整上下文
+- **其他语言（Go/Rust/TS/C++ 等）/纯逻辑片段** → **不走 Python/Java 专属模式**（避免可变默认参数、Arrays.asList 等语言专属条目产生假阳性），仅用与语言无关的通用模式兜底：空引用、资源泄漏、边界条件、并发共享状态、异常吞没、数值溢出。报告头部的"审查范围"必须声明"该语言未深度覆盖，仅做了通用逻辑核对"
 
 ## Constraints
 - **不编造**：没有代码证据的怀疑不算发现；找不到真问题就明说"未发现显著问题"
@@ -50,8 +52,9 @@ description: 给 Python 代码和 Java 项目系统化找 bug、审查代码、�
 
 ## Resources
 - `scripts/parse_traceback.py`：解析 Python traceback / Java stack trace 为结构化根因信息（异常链、抛出位置），遇到报错文本先跑；支持裸异常（无冒号）、多层 Caused by 链、Python 3.11+ ExceptionGroup（扁平列出顶层组与全部子异常含嵌套组，子异常各带抛出位置）、Java `Suppressed:` 抑制异常块（独立成链节点不抢根因）、pytest/IPython 非标准缩进的 File 行、无 Error/Exception 后缀的自定义异常名（Python 列 0 兜底 / Java 线程前缀宽松匹配）、SyntaxError 无 `, in` 的 File 帧、同一粘贴混合普通 traceback 与异常组时两段都解析
-- `references/python-bug-patterns.md`：Python 高频 bug 模式清单 6 类（可变性/控制流/并发/资源/数值/安全）
-- `references/java-bug-patterns.md`：Java 高频 bug 模式清单 8 类（空值/集合/并发/资源/数值时间/异常处理/Spring 框架/安全）
-- `references/security-checklist.md`：安全检查项（注入/认证/反序列化/信息泄露等）
-- `references/report-format.md`：输出格式与严重度分级标准
-- `tests/run_tests.py`：解析器回归测试（31 用例），改脚本后必须跑通
+- `references/python-bug-patterns.md`：Python 高频 bug 模式清单 6 类（可变性/控制流/并发含 asyncio 陷阱/资源/数值/安全）
+- `references/java-bug-patterns.md`：Java 高频 bug 模式清单 8 类（空值/集合/并发/资源含 try-with-resources 关闭顺序/数值时间/异常处理/Spring 框架/安全）
+- `references/security-checklist.md`：安全检查项 6 类（注入/认证与会话含 CSRF/反序列化与动态执行/数据泄露/请求伪造与重放含 SSRF/可用性 DoS）
+- `references/report-format.md`：输出格式与严重度分级标准（含「无发现」最小化模板）
+- `tests/run_tests.py`：解析器回归测试（34 用例，含正样本与误判防回归负样本），改脚本后必须跑通
+- `tests/selftest.sh`：一键自检入口，调用 run_tests.py 并提取 `Ran N tests ... OK` 汇总行；兼容 Windows Git Bash / macOS / Linux
