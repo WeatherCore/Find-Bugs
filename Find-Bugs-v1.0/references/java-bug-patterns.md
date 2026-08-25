@@ -131,6 +131,22 @@
 - **验证**: 检查 try 块的每个退出路径（含 catch）是否都释放
 - **修复**: 一律 try-with-resources；DB 用连接池并设连接超时
 
+### try-with-resources 关闭顺序与依赖
+- **症状**: `Connection` 先关了，`Statement`/`ResultSet` 关闭时报 `Statement is closed`；或 ResultSet 关闭异常导致 Connection 关闭被跳过
+- **根因**: try-with-resources 按**声明逆序**关闭，但资源间有依赖：`ResultSet` 依赖 `Statement`，`Statement` 依赖 `Connection`。如果声明顺序写反（Connection 在前、ResultSet 在后），关闭时会先关 ResultSet 再关 Connection（正确）；但若在 try 块内手动关闭了某个依赖，关闭期再关依赖方会报错。多个资源时**任一关闭抛异常会抑制后续关闭**（被加到 suppressed，参见解析器对 Suppressed 的处理）
+- **示例**:
+  ```java
+  // 依赖顺序声明：Connection → Statement → ResultSet
+  try (Connection c = ds.getConnection();
+       Statement s = c.createStatement();
+       ResultSet rs = s.executeQuery(sql)) {
+      // 关闭顺序是 rs → s → c（逆序，正确）
+  }
+  // 若 try 块内提前 c.close()，退出时 rs.close() 报 "Statement is closed"
+  ```
+- **验证**: 检查多资源 try-with-resources 的声明顺序是否与依赖顺序一致（外层资源先声明）；try 体内是否提前手动 close 了某个依赖资源；ResultSet/Statement/Connection 是否被传到外部持有（脱离 try 作用域后被关闭）
+- **修复**: 严格按依赖顺序声明（Connection → Statement → ResultSet）；禁止在 try 体内手动 close；资源不要外泄出 try 块；若必须传出去，改用连接池的 `unwrap`/`close` 语义并文档化
+
 ### 文件路径/资源路径写死
 - **症状**: 换环境（打包/部署）后文件找不到；`FileNotFoundException`
 - **根因**: `new File("config.xml")` 依赖相对路径；未用 classpath 资源
