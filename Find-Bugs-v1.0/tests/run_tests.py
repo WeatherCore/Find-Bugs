@@ -47,10 +47,10 @@ def parse_text(text, kind=None):
     return "\n".join(ptb.parse_any(text, kind)), kind
 
 
-def run_script(text):
+def run_script(text, extra_args=None):
     """Run the script as a subprocess (black-box): stdin -> stdout/stderr + exit code."""
     return subprocess.run(
-        [sys.executable, str(SCRIPT)],
+        [sys.executable, str(SCRIPT)] + (extra_args or []),
         input=text, capture_output=True, text=True,
         encoding="utf-8", errors="replace",
     )
@@ -457,6 +457,116 @@ class TestNegativeDetection(unittest.TestCase):
             'Closing as not reproducible.\n'
         )
         self.assertIsNone(ptb.detect(text))
+
+
+# ---- v1.4.0 新增回归：JSON 输出 / Java 共享帧回填 / SyntaxError 列号 / 组类型判定收紧 ----
+
+class TestJavaSharedFrames(unittest.TestCase):
+    SHARED_SAMPLE = (
+        'Exception in thread "main" java.lang.RuntimeException: outer\n'
+        '\tat com.foo.Service.start(Service.java:20)\n'
+        '\tat com.foo.App.main(App.java:8)\n'
+        'Caused by: java.io.IOException: root io\n'
+        '\tat com.foo.Storage.read(Storage.java:8)\n'
+        '\t... 2 more\n'
+    )
+
+    def test_more_frames_backfilled_to_caused_by(self):
+        """'... N more' 的共享帧要从外层异常回填，Caused by 节点的帧列表才完整。"""
+        chain = ptb._java_struct(self.SHARED_SAMPLE)
+        self.assertEqual(len(chain), 2)
+        io_frames = chain[1]["frames"]
+        self.assertEqual(io_frames[0]["method"], "com.foo.Storage.read")
+        # 回填的 2 帧来自外层 RuntimeException 的末尾
+        self.assertEqual(io_frames[1]["method"], "com.foo.Service.start")
+        self.assertEqual(io_frames[2]["method"], "com.foo.App.main")
+        self.assertTrue(all(f.get("shared") for f in io_frames[1:]))
+
+    def test_more_frames_rendered(self):
+        out, _ = parse_text(self.SHARED_SAMPLE)
+        self.assertIn("[共享帧]", out)
+        self.assertIn(">> 根因: java.io.IOException", out)
+
+
+class TestJsonOutput(unittest.TestCase):
+    def test_python_json(self):
+        data = ptb.parse_any_json(SAMPLE_PY, "python")
+        self.assertEqual(data["format"], "python")
+        self.assertGreaterEqual(len(data["blocks"]), 1)
+        self.assertEqual(data["root"], data["blocks"][-1])
+        self.assertIn("type", data["root"]["exception"])
+        self.assertTrue(all("file" in f for b in data["blocks"] for f in b["frames"]))
+
+    def test_java_json(self):
+        chain_len = len(ptb._java_struct(SAMPLE_JV))
+        data = ptb.parse_any_json(SAMPLE_JV, "java")
+        self.assertEqual(data["format"], "java")
+        self.assertEqual(len(data["chain"]), chain_len)
+        self.assertEqual(data["root"], data["chain"][data["root_index"]])
+
+    def test_group_json(self):
+        data = ptb.parse_any_json(EG_NESTED, "python_group")
+        self.assertEqual(data["format"], "python_group")
+        self.assertIsNotNone(data["top"])
+        self.assertEqual(len(data["subs"]), 4)
+
+    def test_json_flag_cli(self):
+        import json as _json
+        r = run_script(SAMPLE_PY, ["--json"])
+        self.assertEqual(r.returncode, 0)
+        data = _json.loads(r.stdout)
+        self.assertEqual(data["format"], "python")
+        self.assertIn("root", data)
+
+
+class TestSyntaxErrorColumn(unittest.TestCase):
+    def test_caret_column_parsed(self):
+        """SyntaxError 的 '^' 指示行要解析出列号并渲染为 file:line:col。"""
+        text = (
+            'Traceback (most recent call last):\n'
+            '  File "t.py", line 1\n'
+            '    print("hi"\n'
+            '          ^\n'
+            'SyntaxError: unterminated string literal\n'
+        )
+        out, _ = parse_text(text)
+        self.assertIn("t.py:1:10", out)
+        data = ptb.parse_any_json(text, "python")
+        self.assertEqual(data["root"]["frames"][-1]["col"], 10)
+
+    def test_tilde_caret_column_parsed(self):
+        """3.11+ 的 '~~^~~' 样式：前置 ~ 也计入列号。"""
+        text = (
+            'Traceback (most recent call last):\n'
+            '  File "t.py", line 2\n'
+            '    x = 1 +\n'
+            '        ~~^\n'
+            'SyntaxError: invalid syntax\n'
+        )
+        data = ptb.parse_any_json(text, "python")
+        self.assertEqual(data["root"]["frames"][-1]["col"], 10)
+
+
+class TestGroupSuffixStrictness(unittest.TestCase):
+    def test_group_in_name_alone_not_nested(self):
+        """类名恰好含 'Group' 的普通异常（如 MyGroupError）不应标 [嵌套组]。"""
+        text = (
+            '  + Exception Group Traceback (most recent call last):\n'
+            '  |   File "g.py", line 5, in gen\n'
+            '  | ExceptionGroup: grp (1 sub-exception)\n'
+            '  +-+---------------- 1 ----------------\n'
+            '    | MyGroupError: name collision\n'
+            '    +------------------------------------\n'
+        )
+        out, _ = parse_text(text)
+        self.assertIn("MyGroupError: name collision", out)
+        self.assertNotIn("[嵌套组]", out)
+
+    def test_real_nested_group_still_marked(self):
+        self.assertTrue(ptb._is_group_type("ExceptionGroup"))
+        self.assertTrue(ptb._is_group_type("BaseExceptionGroup"))
+        self.assertFalse(ptb._is_group_type("MyGroupError"))
+        self.assertFalse(ptb._is_group_type("PaymentGroupTimeout"))
 
 
 if __name__ == "__main__":
