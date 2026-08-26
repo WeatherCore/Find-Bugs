@@ -5,6 +5,7 @@ Parse Python tracebacks and Java stack traces into structured root-cause info.
 Usage:
     python parse_traceback.py <error_file.txt>
     cat error.txt | python parse_traceback.py
+    python parse_traceback.py --json <error_file.txt>     # structured JSON output
 
 Auto-detects the format. Prints the exception chain (outermost -> root cause),
 the throwing location of each exception, and the full frame list so you can
@@ -13,20 +14,24 @@ jump straight to the buggy file:line.
 Handles bare exception lines without a message (e.g. a lone "KeyboardInterrupt"
 on Python 3.11+) as well as chained ("Caused by" / "During handling") blocks.
 Also handles: custom exception names without the Error/Exception suffix,
-SyntaxError frames whose File line has no ", in <func>" part, sub-exception
-locations inside ExceptionGroups, plain tracebacks mixed with an
-ExceptionGroup in the same paste, and Java throwables named without the
-Exception/Error suffix under an "Exception in thread" prefix.
+SyntaxError frames whose File line has no ", in <func>" part (plus the caret
+column when present), sub-exception locations inside ExceptionGroups, plain
+tracebacks mixed with an ExceptionGroup in the same paste, Java throwables
+named without the Exception/Error suffix under an "Exception in thread"
+prefix, and Java "... N more" shared-frame backfill from the enclosing
+exception.
 
 Exit codes: 0 = parsed OK, 2 = format not recognized.
 """
+import json
 import re
 import sys
 
 
 def read_input(argv):
-    if len(argv) > 1:
-        with open(argv[1], encoding="utf-8", errors="replace") as f:
+    args = [a for a in argv[1:] if a != "--json"]
+    if args and args[0] != "-":
+        with open(args[0], encoding="utf-8", errors="replace") as f:
             return f.read()
     return sys.stdin.read()
 
@@ -61,9 +66,12 @@ PY_FRAME = re.compile(r'^[ \t]*File "([^"]+)", line (\d+)(?:, in (.+))?$')
 # 后缀白名单加 Iteration(StopIteration/StopAsyncIteration) 与 Group(ExceptionGroup/BaseExceptionGroup)
 PY_EXC = re.compile(r"^([\w.]+(?:Error|Exception|Interrupt|Exit|Warning|Iteration|Group)[\w.]*)(?::\s?(.*))?$")
 PY_NOTE = re.compile(r"^(During handling of the above exception|The above exception was the direct cause)")
+# SyntaxError 的 "^" / "~~^~~" 指示行：缩进宽度即列号
+PY_CARET = re.compile(r"^[ \t]*(~*\^+~*)[ \t]*$")
 
 
-def parse_python(text):
+def _py_struct(text):
+    """Parse plain Python tracebacks into structured blocks (list of dicts)."""
     blocks = []
     for m in PY_TRACEBACK.finditer(text):
         start = m.end()
@@ -77,6 +85,13 @@ def parse_python(text):
             if fm:
                 frames.append({"file": fm.group(1), "line": int(fm.group(2)), "func": fm.group(3)})
                 continue
+            cm = PY_CARET.match(line)
+            if cm and frames:
+                # 指示行属于离它最近的帧（SyntaxError 的顶层帧）；
+                # 缩进宽度 + 前置 ~ 数量（3.11+ 的 "~~^~~" 样式）即列号
+                indent = len(line) - len(line.lstrip(" \t"))
+                frames[-1]["col"] = indent + line.lstrip(" \t").count("~")
+                continue
             if exc is None and PY_NOTE.match(line):
                 continue
             if exc is None:
@@ -89,7 +104,19 @@ def parse_python(text):
                     exc = {"type": etype, "message": msg.lstrip() if sep else ""}
         if exc:
             blocks.append({"frames": frames, "exception": exc})
+    return blocks
 
+
+def _py_site_str(site):
+    if not site:
+        return "(无帧信息)"
+    loc = f'{site["file"]}:{site["line"]}'
+    if site.get("col") is not None:
+        loc += f':{site["col"]}'
+    return loc + (f' (in {site["func"]})' if site["func"] else "")
+
+
+def render_python(blocks):
     out = ["==== Python Traceback ====", ""]
     if not blocks:
         out.append("(没有解析出异常块，可能只是普通文本)")
@@ -98,30 +125,28 @@ def parse_python(text):
     for i, blk in enumerate(blocks, 1):
         exc, frames = blk["exception"], blk["frames"]
         site = frames[-1] if frames else None
-        if site:
-            site_str = f'{site["file"]}:{site["line"]}' + (
-                f' (in {site["func"]})' if site["func"] else "")
-        else:
-            site_str = "(无帧信息)"
         marker = "  <- 根因" if i == len(blocks) else ""
         exc_str = f'{exc["type"]}: {exc["message"]}' if exc["message"] else exc["type"]
         out.append(f"  {i}. {exc_str}")
-        out.append(f"     抛出位置: {site_str}{marker}")
+        out.append(f"     抛出位置: {_py_site_str(site)}{marker}")
     out.append("")
     out.append("帧列表（最后一帧为抛出点）:")
     for i, blk in enumerate(blocks, 1):
         out.append(f"  -- 异常 {i}: {blk['exception']['type']} --")
         for f in blk["frames"]:
-            out.append(f'    {f["file"]}:{f["line"]}' + (
-                f' in {f["func"]}' if f["func"] else ""))
+            out.append(f'    {_py_site_str(f)}')
     if len(blocks) > 1:
         out.append("")
         root = blocks[-1]
         rsite = root["frames"][-1] if root["frames"] else None
-        rsite_str = f'{rsite["file"]}:{rsite["line"]}' if rsite else "(未知)"
+        rsite_str = _py_site_str(rsite).split(" (in ")[0] if rsite else "(未知)"
         root_str = f'{root["exception"]["type"]}: {root["exception"]["message"]}' if root["exception"]["message"] else root["exception"]["type"]
         out.append(f">> 根因: {root_str} @ {rsite_str}")
     return out
+
+
+def parse_python(text):
+    return render_python(_py_struct(text))
 
 
 # ---------------- ExceptionGroup (Python 3.11+) ----------------
@@ -139,16 +164,12 @@ PY_GROUP_SEP = re.compile(r'^\s*\+[-+\s]*-*$')   # 子异常分隔行 / 结尾�
 
 
 def _is_group_type(t):
-    return t.endswith("ExceptionGroup") or t.endswith("BaseExceptionGroup") or "Group" in t
+    # 只认真正的组类型后缀；类名恰好含 "Group" 的普通异常（如 MyGroupError）不算
+    return t.endswith("ExceptionGroup") or t.endswith("BaseExceptionGroup")
 
 
-def parse_exception_group(text):
-    """Parse Python 3.11+ ExceptionGroup tracebacks.
-
-    扁平化输出：顶层组异常 + 顶层 frame + 所有子异常（含嵌套组的子异常）。
-    嵌套组本身作为子异常列出并标记 [嵌套组]，其子异常紧随其后平铺。
-    每个子异常附自己的抛出位置（其 traceback 的最后一帧）。
-    """
+def _eg_struct(text):
+    """Parse Python 3.11+ ExceptionGroup tracebacks into a structured dict."""
     top_exc = None
     top_frames = []
     subs = []
@@ -171,7 +192,11 @@ def parse_exception_group(text):
                 subs.append({"type": etype, "message": emsg,
                              "is_group": _is_group_type(etype), "frames": frames})
             continue
+    return {"top": top_exc, "top_frames": top_frames, "subs": subs}
 
+
+def render_exception_group(struct):
+    top_exc, top_frames, subs = struct["top"], struct["top_frames"], struct["subs"]
     out = ["==== Python ExceptionGroup ====", ""]
     if not top_exc:
         out.append("(未识别出异常组，可能只是普通文本)")
@@ -197,6 +222,10 @@ def parse_exception_group(text):
     return out
 
 
+def parse_exception_group(text):
+    return render_exception_group(_eg_struct(text))
+
+
 # ---------------- Java ----------------
 
 JAVA_EXC_LINE = re.compile(r'^(?:Exception in thread "[^"]*" )?([\w.$]+(?:Exception|Error))(?::\s?(.*))?$')
@@ -206,6 +235,7 @@ JAVA_EXC_LINE_LOOSE = re.compile(r'^(Exception in thread "[^"]*" )([\w.$]+)(?::\
 JAVA_AT = re.compile(r"^\s*at ([^\s(]+)\(([^)]*)\)")
 JAVA_CAUSED = re.compile(r"^Caused by: ([\w.$]+)(?::\s?(.*))?$")
 JAVA_SUPPRESSED = re.compile(r"^Suppressed: ([\w.$]+)(?::\s?(.*))?$")
+JAVA_MORE = re.compile(r"^\.\.\. (\d+) more")
 
 
 def _java_site(frames):
@@ -219,11 +249,22 @@ def _java_site(frames):
     return frames[-1]
 
 
-def parse_java(text):
-    chain = []          # list of dicts: type, message, frames
+def _java_struct(text):
+    """Parse a Java stack trace into the exception chain (list of dicts)."""
+    chain = []          # list of dicts: type, message, frames, suppressed
     current = None
     for line in text.splitlines():
         stripped = line.strip()
+        mm = JAVA_MORE.match(stripped)
+        if mm and current is not None and len(chain) >= 2:
+            # "... N more"：本节与外层异常共享末尾 N 帧，从外层（chain[-2]）回填，
+            # 这样 Caused by 节点的帧列表才是完整调用栈
+            n = int(mm.group(1))
+            shared = chain[-2]["frames"][-n:] if n <= len(chain[-2]["frames"]) else chain[-2]["frames"]
+            current["frames"].extend(
+                {"method": f["method"], "loc": f["loc"], "shared": True} for f in shared
+            )
+            continue
         caused = JAVA_CAUSED.match(stripped)
         if caused:
             current = {"type": caused.group(1), "message": caused.group(2) or "", "frames": [], "suppressed": False}
@@ -247,12 +288,18 @@ def parse_java(text):
             continue
         am = JAVA_AT.match(line)
         if am:
-            loc = am.group(2)
-            current["frames"].append({"method": am.group(1), "loc": loc})
+            current["frames"].append({"method": am.group(1), "loc": am.group(2)})
             continue
         if stripped.startswith("...") or not stripped:
             continue
+    return chain
 
+
+def _java_frame_str(f):
+    return f'at {f["method"]} ({f["loc"]})' + ("  [共享帧]" if f.get("shared") else "")
+
+
+def render_java(chain):
     out = ["==== Java Stack Trace ====", ""]
     if not chain:
         out.append("(没有解析出异常链，可能只是普通文本)")
@@ -278,7 +325,7 @@ def parse_java(text):
     for i, exc in enumerate(chain, 1):
         out.append(f"  -- 异常 {i}: {exc['type']} --")
         for f in exc["frames"]:
-            out.append(f'    at {f["method"]} ({f["loc"]})')
+            out.append(f'    {_java_frame_str(f)}')
     if len(chain) > 1:
         root = chain[root_idx]
         rsite = _java_site(root["frames"])
@@ -289,21 +336,47 @@ def parse_java(text):
     return out
 
 
+def parse_java(text):
+    return render_java(_java_struct(text))
+
+
+# ---------------- dispatch ----------------
+
 def parse_any(text, kind):
     """按 detect 结果分发到对应解析器（main 与测试共用，避免入口逻辑分叉）。"""
     if kind == "python_group":
-        lines = parse_exception_group(text)
+        lines = render_exception_group(_eg_struct(text))
         # 同一粘贴里混有普通 traceback（列 0 头）时，两段都要解析，不能只留组段
-        plain = parse_python(text)
-        if not any("没有解析出异常块" in l for l in plain):
-            lines += [""] + plain
+        plain_blocks = _py_struct(text)
+        if plain_blocks:
+            lines += [""] + render_python(plain_blocks)
         return lines
     if kind == "python":
         return parse_python(text)
     return parse_java(text)
 
 
+def parse_any_json(text, kind):
+    """与 parse_any 同一条分发路径，但输出结构化 dict（供 --json / 测试字段级断言用）。"""
+    if kind == "python_group":
+        data = {"format": "python_group", **_eg_struct(text)}
+        plain_blocks = _py_struct(text)
+        if plain_blocks:
+            data["plain_blocks"] = plain_blocks
+        return data
+    if kind == "python":
+        blocks = _py_struct(text)
+        return {"format": "python", "blocks": blocks,
+                "root": blocks[-1] if blocks else None}
+    chain = _java_struct(text)
+    nonsupp = [i for i, e in enumerate(chain) if not e.get("suppressed")]
+    root_idx = nonsupp[-1] if nonsupp else (len(chain) - 1 if chain else None)
+    return {"format": "java", "chain": chain, "root_index": root_idx,
+            "root": chain[root_idx] if root_idx is not None else None}
+
+
 def main():
+    as_json = "--json" in sys.argv[1:]
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -315,7 +388,10 @@ def main():
         print("无法识别格式：既不是 Python traceback 也不是 Java stack trace。")
         print("用法: python parse_traceback.py <error_file.txt>   或   cat err.txt | python parse_traceback.py")
         sys.exit(2)
-    print("\n".join(parse_any(text, kind)))
+    if as_json:
+        print(json.dumps(parse_any_json(text, kind), ensure_ascii=False, indent=2))
+    else:
+        print("\n".join(parse_any(text, kind)))
     sys.exit(0)
 
 
