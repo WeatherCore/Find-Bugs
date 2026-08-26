@@ -2,6 +2,19 @@
 
 本文件记录 Find-Bugs 技能的关键演进。版本号遵循语义化版本（解析器/知识库的破坏性或重要新增升 minor，补丁修订升 patch）。
 
+## [v1.4.0] — 2026-08-26
+
+### 新增
+- **`--json` 结构化输出**：`python parse_traceback.py --json <file>` 输出 blocks / chain / root / root_index 结构，agent 与测试可做字段级消费；解析器内部重构为 struct + render 两层（`_py_struct` / `_java_struct` / `_eg_struct`），文本输出格式不变。
+- **Java `... N more` 共享帧回填**：`Caused by` 节点的省略帧从外层异常末尾回填并标 `[共享帧]`，帧列表从此完整。
+- **SyntaxError 列号**：解析 `^` 与 3.11+ `~~^~~` 指示行，顶层帧带 `col`，渲染为 `file:line:col`。
+- **`references/generic-bug-patterns.md`**：语言无关通用模式独立成清单（空引用/资源泄漏/边界条件/并发共享状态/异常吞没/数值溢出与精度），SKILL.md Decision Tree 的"其他语言"分支改为引用该文件。
+- 测试 34 → 44：新增共享帧回填（结构 + 渲染）、JSON 输出（三种格式 + CLI `--json`）、SyntaxError 列号（`^` 与 `~~^~~` 两种样式）、组类型判定收紧（含 Group 的普通异常名不标嵌套组）。
+
+### 变更
+- **`_is_group_type` 收紧**：只认 `ExceptionGroup` / `BaseExceptionGroup` 后缀；类名恰好含 "Group" 的普通异常（如 `MyGroupError`）不再误标 `[嵌套组]`。
+- **selftest.sh 修复 Windows 必挂 bug**：原 `python3` 优先会命中 Microsoft Store 的别名 stub（exit 49）。改为对 python3/python/py 逐个探活（`-c "import sys"`）取第一个真正可跑的；同时测试只跑一遍（原来跑三遍），汇总行从同一次输出提取。
+
 ## [v1.3.0] — 2026-08-26
 
 ### 新增
