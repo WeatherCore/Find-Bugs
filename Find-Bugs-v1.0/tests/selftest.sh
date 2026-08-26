@@ -8,7 +8,7 @@
 # 退出码：0 = 全绿；非 0 = 有失败或环境异常。
 #
 # 设计原则：
-# - 零依赖，仅依赖 python3 在 PATH 中（与 parse_traceback.py 一致）
+# - 零依赖，仅依赖 PATH 中有可用的 python3 / python / py 之一
 # - 不修改任何代码，只跑测试并提取汇总
 # - 兼容 Windows Git Bash / macOS / Linux
 
@@ -30,10 +30,19 @@ else
   RUN_TESTS_WIN="${RUN_TESTS}"
 fi
 
-# 优先用 python3，回退 python
-PY_BIN="$(command -v python3 || command -v python)"
+# 探活选择解释器：Windows 下 python3 常是 Microsoft Store 的别名 stub
+# （什么也不执行、退出码 49），必须实际能跑 import 才算可用
+PY_BIN=""
+for cand in python3 python py; do
+  p="$(command -v "${cand}" 2>/dev/null)" || continue
+  [ -n "${p}" ] || continue
+  if "${p}" -c "import sys" >/dev/null 2>&1; then
+    PY_BIN="${p}"
+    break
+  fi
+done
 if [ -z "${PY_BIN}" ]; then
-  echo "[selftest] FAIL: PATH 中找不到 python3 / python" >&2
+  echo "[selftest] FAIL: PATH 中找不到可用的 python3 / python / py（Store stub 不算）" >&2
   exit 3
 fi
 
@@ -41,15 +50,14 @@ echo "[selftest] using: ${PY_BIN}"
 echo "[selftest] running: ${RUN_TESTS}"
 echo "----------------------------------------"
 
-# 跑测试，保留完整输出到 stdout
-"${PY_BIN}" "${RUN_TESTS_WIN}" -v
+# 只跑一遍：完整输出给用户看，汇总行从同一次输出里提取
+OUTPUT="$("${PY_BIN}" "${RUN_TESTS_WIN}" -v 2>&1)"
 RC=$?
-
+echo "${OUTPUT}"
 echo "----------------------------------------"
 
-# 提取末尾汇总行（Ran N tests ... OK / FAILED）
-SUMMARY="$("${PY_BIN}" "${RUN_TESTS_WIN}" 2>&1 | grep -E '^Ran [0-9]+ tests' | tail -1)"
-STATUS_LINE="$("${PY_BIN}" "${RUN_TESTS_WIN}" 2>&1 | grep -E '^(OK|FAILED)' | tail -1)"
+SUMMARY="$(echo "${OUTPUT}" | grep -E '^Ran [0-9]+ tests' | tail -1)"
+STATUS_LINE="$(echo "${OUTPUT}" | grep -E '^(OK|FAILED)' | tail -1)"
 
 if [ "${RC}" -eq 0 ] && echo "${STATUS_LINE}" | grep -q '^OK'; then
   echo "[selftest] PASS: ${SUMMARY} ${STATUS_LINE}"
