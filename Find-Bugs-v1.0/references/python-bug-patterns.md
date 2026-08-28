@@ -52,6 +52,20 @@
 - **验证**: 检查自定义类是否同时定义 `__eq__` 与 `__hash__`，且两者依赖同一组字段
 - **修复**: 成对定义，hash 只依赖不可变字段；或改为 frozen dataclass
 
+### 类级可变属性共享
+- **症状**: 一个实例改了数据，所有实例都"跟着变"；多实例之间数据串了
+- **根因**: `class Foo: items = []` 把可变对象写在类体里——它挂在类上，全部实例共享同一份；只有 `self.items = ...` 赋值才会创建实例属性
+- **示例**:
+  ```python
+  class Cart:
+      items = []             # 类属性，所有实例共享同一个 list
+      def add(self, x): self.items.append(x)
+  a, b = Cart(), Cart()
+  a.add("x")                 # b.items 也变成了 ["x"]
+  ```
+- **验证**: 检查类体里是否有 list/dict/set 字面量；未做实例赋值时 `a.items is b.items` 是否为 True
+- **修复**: 在 `__init__` 里初始化 `self.items = []`；确需类级共享时用不可变类型或显式 `ClassName.attr` 访问
+
 ## 2. 控制流
 
 ### 闭包延迟绑定
@@ -156,6 +170,18 @@
   ```
 - **验证**: 检查 TaskGroup 内任务是否都做了精确异常处理；`finally` 块是否可能抛新异常；解析 ExceptionGroup 时是否区分根因异常与取消副作用
 - **修复**: 子任务内部精确捕获并转换自己的异常（避免蔓延）；不要在 `finally` 里抛；解析报错时先跑 `scripts/parse_traceback.py` 拿到异常组扁平化结果，定位非 CancelledError 的根因
+
+### 事件循环内同步阻塞调用
+- **症状**: async 服务在某个慢请求期间整体卡死；其他协程的定时器、心跳、响应全部停摆
+- **根因**: `async def` 里直接调用同步阻塞函数（`requests.get`、`time.sleep`、重 CPU 计算）——同步调用不让出控制权，事件循环被独占，所有并发协程只能排队等它返回
+- **示例**:
+  ```python
+  async def handler(req):
+      data = requests.get(url, timeout=5)   # 阻塞整个事件循环最长 5 秒
+      time.sleep(1)                          # 同理
+  ```
+- **验证**: 检查 `async def` 函数体内是否出现同步阻塞调用（requests / urllib / socket / time.sleep / 重计算循环）；并发场景下其他请求是否被连带卡住
+- **修复**: 换异步客户端（`httpx.AsyncClient` / `aiohttp`）；必须用同步库时丢线程池 `await asyncio.to_thread(blocking_call)`；`time.sleep` 换 `asyncio.sleep`
 
 ## 4. 资源与 I/O
 
