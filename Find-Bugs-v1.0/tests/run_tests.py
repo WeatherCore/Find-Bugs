@@ -19,8 +19,13 @@ Covers:
   - SyntaxError frames whose File line has no ", in <func>"
   - sub-exception locations inside ExceptionGroups
   - plain traceback + ExceptionGroup mixed in one paste (both sections kept)
+  - Java "... N more" backfill respects the enclosing-exception semantics
+    (suppressed blocks attach to the primary exception, not chain[-2])
+  - prose lines after a bare "Traceback" header are not parsed as exceptions
+  - docs consistency: versions / test counts / README links / checklist categories
 """
 import importlib.util
+import re
 import subprocess
 import sys
 import unittest
@@ -510,6 +515,12 @@ class TestJsonOutput(unittest.TestCase):
         self.assertIsNotNone(data["top"])
         self.assertEqual(len(data["subs"]), 4)
 
+    def test_group_json_has_root(self):
+        """python_group 的 JSON 与 python/java 对齐，root = 顶层组（top + top_frames）。"""
+        data = ptb.parse_any_json(EG_SIMPLE, "python_group")
+        self.assertEqual(data["root"]["exception"]["type"], "ExceptionGroup")
+        self.assertEqual(data["root"]["frames"], data["top_frames"])
+
     def test_json_flag_cli(self):
         import json as _json
         r = run_script(SAMPLE_PY, ["--json"])
@@ -567,6 +578,127 @@ class TestGroupSuffixStrictness(unittest.TestCase):
         self.assertTrue(ptb._is_group_type("BaseExceptionGroup"))
         self.assertFalse(ptb._is_group_type("MyGroupError"))
         self.assertFalse(ptb._is_group_type("PaymentGroupTimeout"))
+
+
+# ---- v1.5.0 新增回归：suppressed 回填语义 / 纯文本兜底收紧 / group JSON root / 文档一致性 ----
+
+class TestJavaSuppressedBackfill(unittest.TestCase):
+    """v1.4.0 的回填取 chain[-2]（链上紧邻节点），但 Java printStackTrace 语义是
+    回填"所属外层异常"：suppressed 附着主异常、Caused by 挂链上父异常——即
+    "向前最近一个非 suppressed 节点"。存在 Suppressed 块时 chain[-2] 会取错。"""
+
+    DOUBLE_SUPPRESSED = (
+        'Exception in thread "main" java.lang.RuntimeException: main op failed\n'
+        '\tat com.example.Service.doWork(Service.java:20)\n'
+        '\tat com.example.App.main(App.java:8)\n'
+        '\tSuppressed: java.lang.IllegalStateException: close1 failed\n'
+        '\t\tat com.example.Resource.close(Resource.java:50)\n'
+        '\t\tat com.example.Service.doWork(Service.java:23)\n'
+        '\tSuppressed: java.lang.IllegalStateException: close2 failed\n'
+        '\t\tat com.example.Resource.close(Resource.java:60)\n'
+        '\t\t... 2 more\n'
+        'Caused by: java.io.IOException: root io\n'
+        '\tat com.example.Connector.fetch(Connector.java:11)\n'
+        '\t... 2 more\n'
+    )
+
+    def test_second_suppressed_backfills_from_primary(self):
+        """第二个 Suppressed 的 '... N more' 回填主异常的帧，不是链上紧邻的 suppressed 的。"""
+        chain = ptb._java_struct(self.DOUBLE_SUPPRESSED)
+        self.assertEqual(len(chain), 4)
+        sup2 = chain[2]
+        shared = [f["loc"] for f in sup2["frames"] if f.get("shared")]
+        self.assertEqual(shared, ["Service.java:20", "App.java:8"])
+
+    def test_caused_by_after_suppressed_backfills_from_primary(self):
+        """Suppressed 之后 Caused by 的 '... N more' 同样回填主异常的帧。"""
+        chain = ptb._java_struct(self.DOUBLE_SUPPRESSED)
+        io = chain[3]
+        self.assertEqual(io["frames"][0]["loc"], "Connector.java:11")
+        shared = [f["loc"] for f in io["frames"] if f.get("shared")]
+        self.assertEqual(shared, ["Service.java:20", "App.java:8"])
+
+    def test_lone_caused_fragment_not_backfilled(self):
+        """孤立 Caused by 片段没有可回填的外层，帧列表保持原样（不许误回填自己）。"""
+        text = (
+            'Caused by: java.sql.SQLException: bad\n'
+            '\tat com.example.Repo.q(Repo.java:9)\n'
+            '\t... 3 more\n'
+        )
+        chain = ptb._java_struct(text)
+        self.assertEqual(len(chain), 1)
+        self.assertEqual([f["loc"] for f in chain[0]["frames"]], ["Repo.java:9"])
+
+    def test_plain_caused_chain_backfill_unchanged(self):
+        """无 suppressed 的普通 Caused by 链行为不变（v1.4.0 用例语义保持）。"""
+        chain = ptb._java_struct(TestJavaSharedFrames.SHARED_SAMPLE)
+        shared = [f["loc"] for f in chain[1]["frames"] if f.get("shared")]
+        self.assertEqual(shared, ["Service.java:20", "App.java:8"])
+
+
+class TestProseAfterTracebackHeader(unittest.TestCase):
+    def test_prose_lines_not_parsed_as_exception(self):
+        """v1.3.0 登记的已知边界：Traceback 头后跟普通文本段落，
+        正文行不能被列 0 兜底当异常行、更不能标根因。"""
+        text = (
+            'Traceback (most recent call last):\n'
+            'This is a plain sentence about the error.\n'
+            'Another line here.\n'
+        )
+        out, _ = parse_text(text)
+        self.assertIn("没有解析出异常块", out)
+        self.assertNotIn("plain sentence", out)
+        self.assertNotIn("根因", out)
+
+
+REPO_DIR = TESTS_DIR.parent.parent
+README_MD = REPO_DIR / "README.md"
+HAS_README = README_MD.exists()
+
+
+@unittest.skipUnless(HAS_README, "README.md 不在仓库根（技能目录被单独复制时跳过）")
+class TestDocConsistency(unittest.TestCase):
+    """文档一致性防回归：v1.4.0 曾出现 openai.yaml 停在 1.3.0/34 用例、
+    安全类目数 5/6/7 三处打架、README 相对链接全断。这组用例把
+    "文档与实现同步"变成可执行约束，改版本/加测试/动结构时必须同步。"""
+
+    def _skill(self):
+        return (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+
+    def _readme(self):
+        return README_MD.read_text(encoding="utf-8")
+
+    def test_versions_consistent(self):
+        """SKILL.md / CHANGELOG / openai.yaml / README 徽章 四方版本号必须一致。"""
+        v = re.search(r"^version:\s*(\S+)", self._skill(), re.M).group(1)
+        self.assertIn(f"## [v{v}]", (SKILL_DIR / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertIn(f'version: "{v}"', (SKILL_DIR / "agents" / "openai.yaml").read_text(encoding="utf-8"))
+        self.assertIn(f"版本-v{v}", self._readme())
+
+    def test_test_count_consistent(self):
+        """README 徽章 / SKILL.md / README 目录注释 / openai.yaml 的用例数 = 实际测试数。"""
+        n = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]).countTestCases()
+        readme = self._readme()
+        self.assertEqual(int(re.search(r"tests-(\d+)%20passed", readme).group(1)), n)
+        self.assertEqual(int(re.search(r"回归测试（(\d+) 用例", self._skill()).group(1)), n)
+        self.assertEqual(int(re.search(r"回归测试套件（(\d+) 用例", readme).group(1)), n)
+        self.assertEqual(int(re.search(r"(\d+) 用例回归测试", (SKILL_DIR / "agents" / "openai.yaml").read_text(encoding="utf-8")).group(1)), n)
+
+    def test_security_category_count_consistent(self):
+        """安全清单实际核查类目数（含 - [ ] 勾选项的小节）必须与 SKILL.md / README 表述一致。"""
+        sec = (SKILL_DIR / "references" / "security-checklist.md").read_text(encoding="utf-8")
+        sections = re.split(r"^## ", sec, flags=re.M)[1:]
+        n = sum(1 for s in sections if "- [ ]" in s)
+        self.assertGreaterEqual(n, 6)
+        self.assertIn(f"安全检查项 {n} 类", self._skill())
+        self.assertIn(f"{n} 类安全核查项", self._readme())
+
+    def test_readme_relative_links_exist(self):
+        """README 里所有 ./ 开头的相对链接目标必须真实存在。"""
+        targets = re.findall(r"\]\((\./[^)#]+)\)", self._readme())
+        self.assertGreaterEqual(len(targets), 3)
+        for t in targets:
+            self.assertTrue((REPO_DIR / t).exists(), f"README 链接目标不存在: {t}")
 
 
 if __name__ == "__main__":
