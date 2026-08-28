@@ -99,9 +99,12 @@ def _py_struct(text):
                 if em:
                     exc = {"type": em.group(1), "message": em.group(2) or ""}
                 elif line and not line[0].isspace():
-                    # 兜底：列 0 非空行按异常行处理（自定义异常名可无 Error/Exception 等后缀）
+                    # 兜底：列 0 行必须"含冒号且冒号前为标识符形态"才算异常行
+                    # （自定义异常名可无 Error/Exception 等后缀）；纯文本段落不算，
+                    # 防止"Traceback 头 + 正文"被误解析出根因（v1.3.0 登记的已知边界）
                     etype, sep, msg = line.partition(":")
-                    exc = {"type": etype, "message": msg.lstrip() if sep else ""}
+                    if sep and re.match(r"^[\w.]+$", etype):
+                        exc = {"type": etype, "message": msg.lstrip()}
         if exc:
             blocks.append({"frames": frames, "exception": exc})
     return blocks
@@ -256,14 +259,19 @@ def _java_struct(text):
     for line in text.splitlines():
         stripped = line.strip()
         mm = JAVA_MORE.match(stripped)
-        if mm and current is not None and len(chain) >= 2:
-            # "... N more"：本节与外层异常共享末尾 N 帧，从外层（chain[-2]）回填，
-            # 这样 Caused by 节点的帧列表才是完整调用栈
-            n = int(mm.group(1))
-            shared = chain[-2]["frames"][-n:] if n <= len(chain[-2]["frames"]) else chain[-2]["frames"]
-            current["frames"].extend(
-                {"method": f["method"], "loc": f["loc"], "shared": True} for f in shared
-            )
+        if mm and chain:
+            # "... N more"：本节与其"所属外层异常"共享末尾 N 帧。按 Java printStackTrace
+            # 语义：suppressed 的外层是它附着的主异常，Caused by 的外层是链上父异常——
+            # 都是"向前最近一个非 suppressed 节点"。不能取 chain[-2]，否则第二个
+            # suppressed、或跟在 suppressed 之后的 Caused by 会回填到错误的帧。
+            enclosing = next((e for e in reversed(chain[:-1]) if not e.get("suppressed")), None)
+            if enclosing is not None:
+                n = int(mm.group(1))
+                eframes = enclosing["frames"]
+                shared = eframes[-n:] if n <= len(eframes) else eframes
+                current["frames"].extend(
+                    {"method": f["method"], "loc": f["loc"], "shared": True} for f in shared
+                )
             continue
         caused = JAVA_CAUSED.match(stripped)
         if caused:
@@ -359,7 +367,10 @@ def parse_any(text, kind):
 def parse_any_json(text, kind):
     """与 parse_any 同一条分发路径，但输出结构化 dict（供 --json / 测试字段级断言用）。"""
     if kind == "python_group":
-        data = {"format": "python_group", **_eg_struct(text)}
+        struct = _eg_struct(text)
+        data = {"format": "python_group", **struct}
+        # root 与 python/java 两种格式对齐（顶层组即根因），消费方无需按 format 分支
+        data["root"] = {"exception": struct["top"], "frames": struct["top_frames"]} if struct["top"] else None
         plain_blocks = _py_struct(text)
         if plain_blocks:
             data["plain_blocks"] = plain_blocks
