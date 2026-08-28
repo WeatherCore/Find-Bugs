@@ -123,6 +123,30 @@
 - **验证**: 检查"读-判断-写"的竞态窗口是否有锁或乐观锁
 - **修复**: 乐观锁 `@Version`；悲观锁 `SELECT ... FOR UPDATE`；缩短事务
 
+### ThreadLocal 线程池不清理
+- **症状**: 线程池场景下请求间数据串号（看到别人的登录态/traceId）；长时间运行内存缓慢增长
+- **根因**: 线程复用时 ThreadLocal 残留上一次请求的值；条目的 value 是强引用，线程不死就不释放
+- **示例**:
+  ```java
+  static ThreadLocal<User> CURRENT = new ThreadLocal<>();
+  void handle(Request req) {
+      CURRENT.set(req.user);   // 用完没 remove，线程归还池后残留给下一个请求
+  }
+  ```
+- **验证**: 检查每个 ThreadLocal.set 是否有 finally 里的 remove 配对；所在线程是否来自线程池
+- **修复**: `try { CURRENT.set(u); ... } finally { CURRENT.remove(); }`；或改用框架的请求上下文并确认其生命周期管理
+
+### volatile 可见性（忙等标志）
+- **症状**: `while (!stop)` 的工作线程永不退出；一个线程改了标志位，另一个线程"看不见"
+- **根因**: 普通 boolean 字段的写不保证对其他线程立即可见（JMM 允许工作内存缓存与重排序），忙等循环可能永远读到旧值
+- **示例**:
+  ```java
+  private boolean stop;                        // 缺 volatile
+  public void run() { while (!stop) { ... } }  // 可能永不退出
+  ```
+- **验证**: 检查跨线程读写的标志/配置字段是否 volatile；是否用 synchronized 或原子类保护
+- **修复**: 字段加 `volatile`；计数用 `AtomicInteger`；复合状态用锁或原子引用
+
 ## 4. 资源与 I/O
 
 ### 资源泄漏
@@ -183,6 +207,16 @@
 - **验证**: 检查所有日期解析/格式化的时区指定；比较是否在同一时区语义下
 - **修复**: 统一 `java.time`；格式化显式 `.withZone(ZoneId.of("Asia/Shanghai"))`；DB 存 UTC 或带时区类型
 
+### BigDecimal.divide 无舍入模式
+- **症状**: 除不尽时抛 `ArithmeticException: Non-terminating decimal expansion`；只在特定数值触发，测试难以覆盖
+- **根因**: `divide` 不带 scale/RoundingMode 时，商是无限小数就直接抛异常（如 `1/3`）
+- **示例**:
+  ```java
+  BigDecimal avg = total.divide(new BigDecimal("3"));   // total=10 时抛异常
+  ```
+- **验证**: 检查所有 divide 调用是否指定 scale + RoundingMode
+- **修复**: `total.divide(n, 2, RoundingMode.HALF_UP)`
+
 ## 6. 异常处理
 
 ### 空 catch / 吞异常
@@ -210,6 +244,17 @@
   ```
 - **验证**: 检查每个 case 块是否以 break/return/throw 结尾
 - **修复**: 每个 case 加 break/return；故意穿透必须显式注释 `// fall through`（仅限共享逻辑的空 case）
+
+### CompletableFuture 吞异常
+- **症状**: 异步链失败后无任何日志；调用方拿到 null 或永久等待
+- **根因**: `supplyAsync(...)` 不接 `exceptionally`/`handle`/`whenComplete`，异常存进 future 后无人消费；只有 `thenApply` 系列的链不会触发异常处理；裸 `get()` 还可能无限阻塞
+- **示例**:
+  ```java
+  CompletableFuture.supplyAsync(() -> callRemote())
+      .thenApply(this::process);        // callRemote 抛异常 → 静默丢失
+  ```
+- **验证**: 检查每条 CompletableFuture 链的终点是否有 exceptionally / handle / whenComplete，或 join/get 外有异常处理
+- **修复**: 链尾加 `.exceptionally(e -> { log.error("async failed", e); return fallback; })`；`get(timeout, unit)` 带超时
 
 ## 7. 框架特定（Spring）
 
