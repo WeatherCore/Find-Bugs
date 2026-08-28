@@ -2,6 +2,21 @@
 
 本文件记录 Find-Bugs 技能的关键演进。版本号遵循语义化版本（解析器/知识库的破坏性或重要新增升 minor，补丁修订升 patch）。
 
+## [v1.5.0] — 2026-08-28
+
+### 修复
+- **Java `... N more` 共享帧回填语义修正**：原实现取链上紧邻上一节点（`chain[-2]`），但 Java `printStackTrace` 的语义是回填"所属外层异常"的帧——suppressed 附着主异常、Caused by 挂链上父异常。存在 Suppressed 块时（双 Suppressed、或 Suppressed 之后跟 Caused by），回填帧会取错来源。改为向前找最近一个非 suppressed 节点；孤立 `Caused by` 片段（粘贴里无外层）不再误回填。
+- **v1.3.0 登记的已知边界修复**：`Traceback (most recent call last):` 头后跟普通文本段落时，列 0 兜底曾把正文行误当异常行并标 `<- 根因`。兜底规则收紧为"行含冒号且冒号前为标识符形态"（保留无后缀自定义异常名 `PaymentTimeout: msg` 的兼容），纯文本段落不再进异常块。
+
+### 新增
+- **文档一致性回归测试（4 项）**：版本号四方对齐（SKILL.md / CHANGELOG / openai.yaml / README 徽章）、用例数等于实际测试数（README 徽章 / SKILL.md / README 目录注释 / openai.yaml）、README 相对链接全部可达、安全清单实际小节数与 SKILL.md/README 表述同步。根治本仓库曾出现的"openai.yaml 停在 1.3.0、安全类目 5/6/7 三处打架、README 相对链接全断"类版本漂移。
+- **`--json` root 字段统一**：`python_group` 格式补齐 `root`（= 顶层组 top + top_frames），三种格式的 JSON 消费方不再需要按 format 分支取根因。
+- **知识库扩充 6 条高频模式**：Python 新增类级可变属性共享（`class Foo: items = []`）、事件循环内同步阻塞调用（`async def` 里跑 `requests.get` / `time.sleep`）；Java 新增 ThreadLocal 线程池不清理、volatile 忙等标志可见性、CompletableFuture 吞异常、`BigDecimal.divide` 无舍入模式抛 `ArithmeticException`。
+- **GitHub Actions CI**（`.github/workflows/selftest.yml`）：ubuntu / windows / macOS 三矩阵跑 `tests/selftest.sh`，守住 Windows Git Bash 兼容与回归全绿。
+- SKILL.md Validation 补三查成本控制指引：Critical / High 必须实际核实测试覆盖；Medium / Low 允许显式标注"未核实测试覆盖"，不许静默跳过。
+- 技能目录 `Find-Bugs-v1.0` 更名 `find-bugs`（目录名去版本号、与技能 `name` 一致）；修复 README 全部相对链接（原 `./scripts/...`、`./tests/...`、`./SKILL.md` 均因缺目录前缀 404）、移除指向不存在文件的 ZHIDAO.md 链接。
+- 测试 44 → 54：新增双 Suppressed / Suppressed 后 Caused by 的回填断言、孤立片段不回填、普通链回填行为不变、纯文本兜底收紧正反向、group JSON root、文档一致性 4 项。
+
 ## [v1.4.0] — 2026-08-26
 
 ### 新增
